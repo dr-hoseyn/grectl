@@ -95,7 +95,7 @@ impl Selector {
         }
         let a = cost(i);
         let b = cost(j);
-        let service = svc(i) == Some(false) && svc(j) == Some(true);
+        let service = h.service.confirmed && svc(i) == Some(false) && svc(j) == Some(true);
         let better = b + 15. < a && b < a * 0.75;
         let home = j == 0 && b <= a * 1.05 + 2.;
         let enough = h.quality[i].samples >= 8 && h.quality[j].samples >= 8;
@@ -167,6 +167,10 @@ mod tests {
             ..Default::default()
         };
         let mut s = Selector::default();
+        for _ in 0..6 {
+            assert!(s.choose(0, &[Some(1.); 3], &h, 3, 0).is_none());
+        }
+        h.service.confirmed = true;
         for t in 0..2 {
             assert!(s.choose(0, &[Some(1.); 3], &h, 3, t).is_none());
         }

@@ -22,6 +22,7 @@ pub struct Service {
     pub connect_ms: Option<f64>,
     pub udp_reply_packets: Option<u64>,
     pub paused: bool,
+    pub confirmed: bool,
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +60,7 @@ pub struct Sampler {
     last: Option<(u64, u64)>,
     cursor: usize,
     drops: u64,
+    repeat: bool,
 }
 impl Sampler {
     pub fn capture(&mut self, c: &Config, h: &mut Health) {
@@ -69,6 +71,7 @@ impl Sampler {
             (diff > 0)
                 .then(|| 100. * diff.saturating_sub(idle.saturating_sub(b)) as f64 / diff as f64)
         });
+        let previous = self.last.is_some();
         self.last = current;
         p.rss_kib = fs::read_to_string("/proc/self/status").ok().and_then(|s| {
             s.lines()
@@ -83,7 +86,7 @@ impl Sampler {
         p.conntrack_pct = p
             .conntrack
             .zip(p.conntrack_limit)
-            .and_then(|(a, b)| (b > 0).then(|| 100. * a as f64 / b as f64));
+            .and_then(|(a, b)| (b > 0).then_some(100. * a as f64 / b as f64));
         p.alerts.clear();
         if p.conntrack_pct.is_some_and(|x| x >= 80.) {
             p.alerts.push("conntrack_pressure".into())
@@ -99,15 +102,19 @@ impl Sampler {
                 v[2].saturating_add(v[3])
             })
             .sum::<u64>();
-        if drops > self.drops && self.last.is_some() {
+        if drops > self.drops && previous {
             p.alerts.push("tunnel_drops".into())
         }
         self.drops = drops;
         h.mtu = c.paths().iter().map(mtu).collect();
-        if c.forward.is_empty() || h.checked.saturating_sub(h.service.checked) < 15 {
+        if c.forward.is_empty()
+            || h.checked.saturating_sub(h.service.checked) < if self.repeat { 3 } else { 15 }
+        {
             return;
         }
         let svc = &mut h.service;
+        let rechecking = std::mem::take(&mut self.repeat);
+        svc.confirmed = false;
         svc.paused = p.conntrack_pct.is_some_and(|x| x >= 90.);
         svc.checked = now();
         svc.udp_reply_packets = udp_replies(c);
@@ -128,7 +135,6 @@ impl Sampler {
             return;
         }
         let mut slot = self.cursor % total;
-        self.cursor = self.cursor.wrapping_add(1);
         for m in choices {
             let width = usize::from(m.end - m.start) + 1;
             if slot >= width {
@@ -161,6 +167,15 @@ impl Sampler {
                     .map(|j| j.join().unwrap_or_default())
                     .collect::<Vec<_>>()
             });
+            let differential =
+                tests[h.active].0 == Some(false) && tests.iter().any(|t| t.0 == Some(true));
+            svc.confirmed =
+                rechecking && differential && svc.port == Some(port) && svc.ok == Some(false);
+            if differential && !rechecking {
+                self.repeat = true;
+            } else {
+                self.cursor = self.cursor.wrapping_add(1);
+            }
             h.service_paths = tests.iter().map(|x| x.0).collect();
             svc.port = Some(port);
             (svc.ok, svc.connect_ms) = tests[h.active];
