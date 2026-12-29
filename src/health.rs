@@ -41,6 +41,34 @@ pub struct Health {
     pub state: String,
     pub error: Option<String>,
 }
+fn path_label(i: usize) -> String {
+    match i {
+        0 => "primary".to_owned(),
+        1 => "backup".to_owned(),
+        _ => format!("backup{i}"),
+    }
+}
+
+pub fn link_metrics(i: usize, link: Option<&serde_json::Value>) -> String {
+    let label = path_label(i);
+    let mut s = format!(
+        "grectl_path_present{{path=\"{label}\"}} {}\n",
+        u8::from(link.is_some())
+    );
+    if let Some(link) = link {
+        for direction in ["rx", "tx"] {
+            for key in ["bytes", "packets", "errors", "dropped"] {
+                if let Some(v) = link["stats64"][direction][key].as_u64() {
+                    if i == 0 {
+                        s.push_str(&format!("grectl_{direction}_{key}_total {v}\n"));
+                    }
+                    s.push_str(&format!("grectl_path_{key}_total{{path=\"{label}\",direction=\"{direction}\"}} {v}\n"));
+                }
+            }
+        }
+    }
+    s
+}
 impl Health {
     pub fn observe(&mut self, ms: Option<f64>, threshold: u32) {
         self.checked = now();
@@ -82,7 +110,8 @@ impl Health {
         ));
         for (i, err) in self.path_errors.iter().enumerate() {
             s.push_str(&format!(
-                "grectl_path_blocked{{path=\"{i}\"}} {}\n",
+                "grectl_path_blocked{{path=\"{}\"}} {}\n",
+                path_label(i),
                 u8::from(err.is_some())
             ));
         }
@@ -90,11 +119,7 @@ impl Health {
             if q.samples == 0 {
                 continue;
             }
-            let label = match i {
-                0 => "primary".to_owned(),
-                1 => "backup".to_owned(),
-                _ => format!("backup{i}"),
-            };
+            let label = path_label(i);
             if let Some(r) = self.adaptive.observed.get(i) {
                 for (name, values) in [("observed", r.latest_mbps), ("peak", r.peak_mbps)] {
                     if let Some(values) = values {
@@ -149,6 +174,18 @@ pub fn backoff(n: u32, jitter: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn per_path_stats_keep_primary_series() {
+        let v = serde_json::json!({"stats64":{"rx":{"bytes":17},"tx":{"dropped":3}}});
+        assert!(link_metrics(0, Some(&v)).contains("grectl_rx_bytes_total 17\n"));
+        let backup = link_metrics(1, Some(&v));
+        assert!(backup.contains("grectl_path_dropped_total{path=\"backup\",direction=\"tx\"} 3\n"));
+        assert!(!backup.contains("grectl_rx_bytes_total"));
+        assert_eq!(
+            link_metrics(2, None),
+            "grectl_path_present{path=\"backup2\"} 0\n"
+        );
+    }
     #[test]
     fn measured_metrics() {
         let mut h = Health::default();

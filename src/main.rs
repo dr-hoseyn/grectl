@@ -447,13 +447,13 @@ fn execute() -> Result<()> {
             let stale = now().saturating_sub(h.checked) > c.interval.unwrap_or(4) * 3 + 5;
             if op == "metrics" && !machine {
                 println!("{}grectl_stale {}", h.metrics(), u8::from(stale));
-                let info = inspect(&c)?;
-                for direction in ["rx", "tx"] {
-                    for key in ["bytes", "packets", "errors", "dropped"] {
-                        if let Some(v) = info["link"]["stats64"][direction][key].as_u64() {
-                            println!("grectl_{direction}_{key}_total {v}")
-                        }
-                    }
+                // An unavailable primary route must not suppress live backup counters.
+                let links = command::json(&["-j", "-s", "link", "show"])?;
+                for (i, p) in c.paths().iter().enumerate() {
+                    print!(
+                        "{}",
+                        health::link_metrics(i, links.iter().find(|l| l["ifname"] == p.name))
+                    );
                 }
                 return Ok(());
             }
