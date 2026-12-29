@@ -21,6 +21,25 @@ A local plan comparison used `examples/iran.toml` with its forwarding section re
 
 The Linux integration test adds the same 1024-port list alongside the example rules, checks a second apply, sends TCP and UDP at group boundaries and verifies that adjacent unlisted ports cannot reach listening services. The size reduction concerns rule text and rule counts. It does not measure throughput or imply a proportional reduction in kernel memory.
 
+### Throughput with sparse port lists
+
+The [reproducible port benchmark](https://github.com/dr-hoseyn/grectl/actions/runs/52619903565) extracted the two published, checksum-pinned Debian packages. One Ubuntu runner used three isolated network namespaces. The GRE interfaces, route, iperf3 listener and client remained in place. Each package generated a firewall batch for the same set of every second port ending at 32046. The lab applied the batch on the ingress and sent a single TCP stream to that last port. No daemon retuning or public WAN link was involved.
+
+Each sample is receiver throughput in decimal Mbit/s for a two-second slot. The version order was reversed in the second of three rounds. Each direction has its own median. Upload is client to service. Download is service to client.
+
+| Ports | Direction | 0.7.0 runs | Median | 0.7.1 runs | Median | Change |
+|---:|---|---|---:|---|---:|---:|
+| 1 | upload | 26164.8, 26273.7, 26266.5 | 26266.5 | 25674.4, 25921.8, 25911.4 | 25911.4 | -1.4% |
+| 1 | download | 26074.7, 26481.4, 26912.0 | 26481.4 | 26008.5, 26811.6, 27060.8 | 26811.6 | +1.2% |
+| 128 | upload | 7134.9, 7288.6, 6276.4 | 7134.9 | 26085.0, 25788.1, 26170.6 | 26085.0 | +265.6% |
+| 128 | download | 19654.4, 19718.3, 19575.1 | 19654.4 | 26496.5, 26875.8, 26494.4 | 26496.5 | +34.8% |
+| 1024 | upload | 1312.0, 1106.1, 1420.7 | 1312.0 | 21370.7, 21891.0, 21309.2 | 21370.7 | +1528.8% |
+| 1024 | download | 3090.3, 3265.5, 2941.7 | 3090.3 | 25812.7, 26381.7, 25837.0 | 25837.0 | +736.1% |
+
+For a single port the two median rates differed by less than 2%. For 128 and 1024 sparse ports, grouped lookups significantly reduced the cost of processing packets on this runner. The last member and a sparse list deliberately exercise the long rule chain. A single contiguous range already fits in a short rule. Large local rates are possible because traffic stays in one kernel. The results cannot predict performance between two VPS hosts.
+
+To repeat, use the Port benchmark workflow or supply the 0.7.0 executable as `GRECTL_BASELINE` and place the 0.7.1 executable in `target/release/grectl` on a disposable Linux VM. Run `sudo env GRECTL_BASELINE=/absolute/path/to/old/grectl bash tests/netns.sh port-benchmark`. Run `python3 tests/report-ports.py bench-results/ports` on a fresh output directory to regenerate this table. If the older kernel batch could not load, those cells are marked incomplete.
+
 ## Release 0.7.0
 
 ### Verification
