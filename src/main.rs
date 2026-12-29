@@ -8,6 +8,7 @@ mod health;
 mod learning;
 mod mtu;
 mod network;
+mod observed;
 mod quality;
 mod telemetry;
 use anyhow::{bail, ensure, Context, Result};

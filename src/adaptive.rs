@@ -23,6 +23,7 @@ pub struct Stats {
 pub struct Report {
     pub weights: Vec<u8>,
     pub survey: crate::capacity::Survey,
+    pub observed: Vec<crate::observed::Rates>,
     pub udp_replies: Vec<u64>,
     pub windows: Vec<[Stats; 3]>,
     pub udp: Vec<Stats>,
@@ -57,7 +58,7 @@ fn summarize(data: &VecDeque<(u64, Vec<Option<f64>>)>, i: usize, from: u64) -> S
     Stats {
         samples: count,
         loss: 100. * (count - ok) as f64 / count.max(1) as f64,
-        ms: (ok > 0).then(|| sum / ok as f64),
+        ms: if ok > 0 { Some(sum / ok as f64) } else { None },
     }
 }
 pub fn weights(n: usize, i: usize, share: Option<(usize, u8)>) -> Vec<u8> {
@@ -89,9 +90,13 @@ fn cpu() -> Vec<(u64, u64)> {
 fn kernel() -> BTreeMap<String, u64> {
     let raw = fs::read_to_string("/proc/net/snmp").unwrap_or_default();
     let mut out = BTreeMap::new();
-    for pair in raw.lines().collect::<Vec<_>>().chunks_exact(2) {
-        let section = pair[0].split(':').next().unwrap_or("");
-        for (k, v) in pair[0].split_whitespace().zip(pair[1].split_whitespace()) {
+    let mut lines = raw.lines();
+    while let (Some(names), Some(values)) = (lines.next(), lines.next()) {
+        let section = names.split(':').next().unwrap_or("");
+        if values.split(':').next() != Some(section) {
+            continue;
+        }
+        for (k, v) in names.split_whitespace().zip(values.split_whitespace()) {
             if matches!(
                 (section, k),
                 ("Udp", "RcvbufErrors" | "SndbufErrors" | "InErrors")
@@ -158,7 +163,7 @@ fn record(c: &Config, h: &Health, t: u64) -> anyhow::Result<()> {
             .as_u64()
             .is_some_and(|s| s / 3600 == hour && s / 60 != t / 60)
     });
-    rows.push(json!({"time":t,"paths":h.adaptive.windows.iter().map(|w|&w[1]).collect::<Vec<_>>(),"udp":h.adaptive.udp,"capacity":h.adaptive.survey,"active":h.active,"weights":h.adaptive.weights,"state":h.state}));
+    rows.push(json!({"time":t,"paths":h.adaptive.windows.iter().map(|w|&w[1]).collect::<Vec<_>>(),"udp":h.adaptive.udp,"capacity":h.adaptive.survey,"observed":h.adaptive.observed,"active":h.active,"weights":h.adaptive.weights,"state":h.state}));
     crate::network::save(&file, &rows)
 }
 impl Engine {

@@ -61,6 +61,8 @@ pub struct Sampler {
     cursor: usize,
     drops: u64,
     repeat: bool,
+    meters: [crate::observed::Meter; 9],
+    epoch: Option<Instant>,
 }
 impl Sampler {
     pub fn capture(&mut self, c: &Config, h: &mut Health) {
@@ -94,11 +96,17 @@ impl Sampler {
         if p.cpu_pct.is_some_and(|x| x >= 90.) {
             p.alerts.push("host_cpu_busy".into())
         }
+        let timestamp = self.epoch.get_or_insert_with(Instant::now).elapsed();
+        h.adaptive.observed.clear();
         let drops = c
             .paths()
             .iter()
-            .map(|d| {
-                let v = counters(d);
+            .enumerate()
+            .map(|(i, d)| {
+                let stats = counters(d);
+                let rates = self.meters[i].observe(timestamp, stats.map(|v| [v[0], v[1]]));
+                let v = stats.unwrap_or_default();
+                h.adaptive.observed.push(rates);
                 v[2].saturating_add(v[3])
             })
             .sum::<u64>();
@@ -213,12 +221,15 @@ fn udp_replies(c: &Config) -> Option<Vec<u64>> {
     }
     Some(total)
 }
-fn counters(c: &Config) -> [u64; 4] {
-    if let Some(stats) = crate::events::counters(&c.name) {
-        return stats;
-    }
-    ["rx_bytes", "tx_bytes", "rx_dropped", "tx_dropped"].map(|key| {
-        number(&format!("/sys/class/net/{}/statistics/{key}", c.name)).unwrap_or_default()
+fn counters(c: &Config) -> Option<[u64; 4]> {
+    crate::events::counters(&c.name).or_else(|| {
+        let read = |k: &str| number(&format!("/sys/class/net/{}/statistics/{k}", c.name));
+        Some([
+            read("rx_bytes")?,
+            read("tx_bytes")?,
+            read("rx_dropped")?,
+            read("tx_dropped")?,
+        ])
     })
 }
 fn socket_counts() -> [Option<usize>; 2] {
@@ -244,7 +255,7 @@ fn socket_counts() -> [Option<usize>; 2] {
     })
 }
 pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
-    let mut prev = vec![[0; 4]; c.paths().len()];
+    let mut prev: Vec<Option<[u64; 4]>> = vec![None; c.paths().len()];
     let mut last = Instant::now();
     let mut first = true;
     let mut sockets = [None; 2];
@@ -298,19 +309,34 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 }
             }
         }
+        for (i, s) in h.adaptive.observed.iter().enumerate() {
+            if let (Some(last), Some(peak)) = (s.latest_mbps, s.peak_mbps) {
+                println!("Path {i} observed RX/TX Mb/s ({:.1}s) {:.2?}   peaks over up to 15m {:.2?} ({} windows)",s.interval_ms as f64/1000.,last,peak,s.windows);
+            }
+        }
         println!("    PATH             RX Mb/s  TX Mb/s   RTT ms  JITTER    LOSS    MTU    DROPS");
         for (i, p) in c.paths().iter().enumerate() {
-            let v = counters(p);
+            let Some(v) = counters(p) else {
+                prev[i] = None;
+                println!("   {:15} counters unavailable", p.name);
+                continue;
+            };
             let rate = |j: usize| {
-                if first {
-                    0.
-                } else {
-                    v[j].saturating_sub(prev[i][j]) as f64 * 8. / elapsed / 1e6
-                }
+                prev[i]
+                    .and_then(|old| v[j].checked_sub(old[j]))
+                    .map(|delta| delta as f64 * 8e-6 / elapsed)
+                    .or_else(|| {
+                        if first {
+                            h.adaptive.observed.get(i)?.latest_mbps.map(|x| x[j])
+                        } else {
+                            None
+                        }
+                    })
+                    .map_or_else(|| "-".into(), |x| format!("{x:.2}"))
             };
             let Some(q) = h.quality.get(i) else { continue };
             println!(
-                " {}  {:15} {:7.2} {:8.2} {:8} {:6.1} {:6.1}% {:6} {:8}",
+                " {}  {:15} {:>7} {:>8} {:8} {:6.1} {:6.1}% {:6} {:8}",
                 if i == h.active { "*" } else { " " },
                 p.name,
                 rate(0),
@@ -321,7 +347,7 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 h.mtu.get(i).copied().flatten().unwrap_or_default(),
                 v[2] + v[3]
             );
-            prev[i] = v
+            prev[i] = Some(v)
         }
         println!(
             "Switches {}   last {}   recoveries {}",

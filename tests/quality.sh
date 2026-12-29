@@ -43,7 +43,12 @@ A profile
 A profile | grep '"netlink": true'
 A profile | grep '"ok": true'
 A profile | grep -E '"udp_reply_packets": [1-9]'
-A dashboard --once
+for i in {1..15}; do
+ if A metrics | grep -q '^grectl_path_observed_bits_per_second'; then break; fi
+ sleep 1
+done
+A dashboard --once | grep 'observed RX/TX'
+A metrics | grep '^grectl_path_peak_bits_per_second.*direction="tx"'
 A metrics
 kill -TERM "$pid"
 wait "$pid"

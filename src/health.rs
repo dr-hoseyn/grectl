@@ -85,6 +85,15 @@ impl Health {
                 1 => "backup".to_owned(),
                 _ => format!("backup{i}"),
             };
+            if let Some(r) = self.adaptive.observed.get(i) {
+                for (name, values) in [("observed", r.latest_mbps), ("peak", r.peak_mbps)] {
+                    if let Some(values) = values {
+                        for (direction, value) in ["rx", "tx"].into_iter().zip(values) {
+                            s.push_str(&format!("grectl_path_{name}_bits_per_second{{path=\"{label}\",direction=\"{direction}\"}} {}\n",value*1e6));
+                        }
+                    }
+                }
+            }
             for (key, value) in [
                 (
                     "target_percent",
@@ -130,6 +139,27 @@ pub fn backoff(n: u32, jitter: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn measured_metrics() {
+        let mut h = Health::default();
+        h.quality.push(crate::quality::Quality {
+            samples: 1,
+            ..Default::default()
+        });
+        assert!(!h.metrics().contains("observed_bits_per_second"));
+        h.adaptive.observed.push(crate::observed::Rates {
+            latest_mbps: Some([10., 2.]),
+            peak_mbps: Some([20., 3.]),
+            ..Default::default()
+        });
+        let metrics = h.metrics();
+        assert!(metrics.contains(
+            "grectl_path_observed_bits_per_second{path=\"primary\",direction=\"rx\"} 10000000\n"
+        ));
+        assert!(metrics.contains(
+            "grectl_path_peak_bits_per_second{path=\"primary\",direction=\"tx\"} 3000000\n"
+        ));
+    }
     #[test]
     fn loss_is_not_repair() {
         let mut h = Health::default();
