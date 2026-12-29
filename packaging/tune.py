@@ -127,6 +127,7 @@ def features(name):
         for key, field in (
             ("gro", "generic-receive-offload"),
             ("gso", "generic-segmentation-offload"),
+            ("tso", "tcp-segmentation-offload"),
         )
         if (m := re.search("^" + field + r": (on|off)$", result.stdout, re.M))
     }
@@ -181,6 +182,48 @@ def feedback():
         return [], False
 
 
+def queue_trial(rec, desired, values, rate, drops, now):
+    """Test one change under sustained demand. Prefer rollback on weak evidence."""
+    trial = rec.pop("trial", None)
+    if trial:
+        key, before, previous, baseline, lost, started = trial
+        if key in rec["owned"] and values.get(key) == rec["owned"][key][1]:
+            gain = rate >= baseline * 1.05 and drops <= lost
+            safer = lost > 0 and drops < lost and rate >= baseline * 0.95
+            if key in desired and now - started <= 150 and (gain or safer):
+                rec["action"] = "kept " + key
+            else:
+                rec["action"] = "reverted " + key
+                rec.setdefault("cool", {})[key] = now + 900
+                rec["rollback"] = [key, before, previous]
+    for k, until in rec.get("cool", {}).items():
+        if now < until:
+            desired.pop(k, None)
+    if "rollback" in rec:
+        k, before, previous = rec["rollback"]
+        if previous is not None and k in rec["owned"]:
+            desired[k] = before
+        else:
+            desired.pop(k, None)
+    pending = None
+    for k in list(desired):
+        if k not in values or k in rec["manual"] or values[k] == desired[k]:
+            continue
+        if k == "rps" and k not in rec["owned"] and values[k] != "0x0":
+            desired.pop(k)
+            continue
+        if "rollback" in rec and rec["rollback"][0] == k:
+            continue
+        if trial or "rollback" in rec or pending or rate <= 0:
+            if k in rec["owned"]:
+                desired[k] = values[k]
+            else:
+                desired.pop(k)
+        else:
+            pending = [k, values[k], rec["owned"].get(k), rate, drops, now]
+    return pending
+
+
 def hardware(profile, cpus, capacity, ram, restoring=False):
     # Restrict adjustments to grectl single-queue GRE devices. Never change WAN NIC flags.
     path = ROOT / "queues.state"
@@ -202,7 +245,11 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                 rec = {"index": idx, "owned": {}, "manual": [], "boot": boot}
             active[name] = rec
             busy = pressure(rec.get("counts", counters), counters, now - rec.get("at", now))
-            rec.update(counts=counters, at=now)
+            elapsed = max(1, now - rec.get("at", now))
+            size = sum(int(read(dev / "statistics" / k)) for k in ("rx_bytes", "tx_bytes"))
+            rate = max(0, size - rec.get("bytes", size)) / elapsed
+            lost = max(0, sum(counters[1:]) - sum(rec.get("counts", counters)[1:])) / elapsed
+            rec.update(counts=counters, at=now, bytes=size)
             rec["quiet"] = 0 if busy else rec.get("quiet", 0) + 1
             high = profile == "throughput" or (
                 profile == "auto" and rec["quiet"] < 2 and (busy or rec.get("busy", False))
@@ -212,12 +259,17 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
             vals["txqueuelen"] = read(dev / "tx_queue_len")
             desired = {}
             if high and ram >= 2048 and capacity >= 2 and not restoring:
-                desired = {"gro": "on", "gso": "on"}
+                desired = {"gro": "on", "gso": "on", "tso": "on"}
                 if len(cpus) > 1:
-                    desired["rps"] = mask(cpus)
+                    desired["rps"] = normalized(queue, mask(cpus))
                 if vals["txqueuelen"] == "1000" or "txqueuelen" in rec["owned"]:
                     desired["txqueuelen"] = "2048" if capacity >= 4 else "1500"
             vals["rps"] = normalized(queue, read(queue))
+            pending = None
+            if profile == "auto" and not restoring:
+                pending = queue_trial(rec, desired, vals, rate, lost, now)
+            else:
+                rec.pop("trial", None)
             print(name, "pressure", busy, "features", vals)
             for k, value in vals.items():
                 owned = rec["owned"].get(k)
@@ -259,7 +311,11 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                     rec["owned"][k] = [owned[0] if owned else value, target]
                 else:
                     del rec["owned"][k]
+                if pending and k == pending[0]:
+                    rec["trial"] = pending
+                    rec["action"] = "testing " + k
                 save(path, {**data, **active})
+            rec.pop("rollback", None)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print("Queue tuning skipped", exc, file=sys.stderr)
     save(path, active)

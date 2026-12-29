@@ -25,6 +25,7 @@ install -m 0755 packaging/prerm "$root/DEBIAN/prerm"
 install -m 0755 target/release/grectl "$root/usr/bin/grectl"
 install -m 0755 packaging/admin.py "$root/usr/bin/grectl-admin"
 install -m 0755 setup.sh "$root/usr/bin/grectl-setup"
+install -m 0755 packaging/calibrate.py "$root/usr/bin/grectl-calibrate"
 install -m 0755 packaging/tune.py "$root/usr/bin/grectl-tune"
 for unit in packaging/*.service packaging/*.timer; do
  sed 's|/usr/local/bin/|/usr/bin/|g' "$unit" > "$root/lib/systemd/system/${unit##*/}"

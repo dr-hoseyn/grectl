@@ -1,0 +1,113 @@
+use crate::{
+    config::Config,
+    health::{now, Health},
+};
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr};
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Sample {
+    local: IpAddr,
+    remote: IpAddr,
+    inner: Ipv4Addr,
+    peer: Ipv4Addr,
+    pub direct: Option<[f64; 2]>,
+    pub gre: Option<[f64; 2]>,
+    pub bbr: Option<[f64; 2]>,
+    pub cubic: Option<[f64; 2]>,
+}
+#[derive(Default, Debug, Serialize, Deserialize)]
+pub struct Survey {
+    pub time: u64,
+    pub paths: Vec<Sample>,
+}
+impl Survey {
+    fn valid(&self, paths: &[Config], t: u64) -> bool {
+        self.time <= t
+            && t - self.time <= 25200
+            && self.paths.len() == paths.len()
+            && self.paths.iter().zip(paths).all(|(m, p)| {
+                (m.local, m.remote, m.inner, m.peer) == (p.local, p.remote, p.inner, p.peer)
+                    && [m.gre, m.direct, m.bbr, m.cubic]
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .all(|v| v.is_finite() && *v > 0. && *v < 100000.)
+            })
+    }
+    pub fn load(c: &Config) -> Self {
+        if c.service_checks == Some(false) || c.forward.is_empty() {
+            return Self::default();
+        }
+        std::fs::read(crate::file(c, "capacity"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
+            .filter(|s| s.valid(&c.paths(), now()))
+            .unwrap_or_default()
+    }
+    pub fn alerts(&self, i: usize) -> Vec<String> {
+        let mut out = vec![];
+        if let Some(p) = self.paths.get(i) {
+            if let Some(g) = p.gre {
+                if g[0].max(g[1]) > 5. * g[0].min(g[1]) {
+                    out.push("asymmetric_sample".into())
+                }
+                if let Some(d) = p.direct {
+                    for (j, dir) in ["download", "upload"].iter().enumerate() {
+                        if g[j] < 0.7 * d[j] {
+                            out.push(format!("gre_below_direct_{dir}"))
+                        }
+                    }
+                    if d[0].max(d[1]) > 5. * d[0].min(d[1]) {
+                        out.push("direct_also_asymmetric".into())
+                    }
+                }
+            }
+        }
+        out
+    }
+    pub fn rate(&self, i: usize) -> Option<f64> {
+        let [down, up] = self.paths.get(i)?.gre?;
+        Some((down * up).sqrt())
+    }
+}
+// Lower cost wins. Compare capacity only when both sides have a recent sample.
+pub fn cost(h: &Health, k: usize, base: f64) -> f64 {
+    let s = &h.adaptive.survey;
+    let (Some(a), Some(b)) = (s.rate(h.active), s.rate(k)) else {
+        return base;
+    };
+    let q = &h.quality[k];
+    let stable = h.adaptive.windows.get(k).map_or(q.loss_pct, |w| w[2].loss);
+    let delay = q.rtt_ms.unwrap_or(base);
+    let loss = q.loss_pct;
+    let signal = 40. * (1. - b / a.max(b))
+        + 0.25 * loss
+        + 0.15 * stable
+        + 0.1 * delay.min(100.)
+        + 0.1 * q.jitter_ms.min(100.);
+    base * 0.35 + signal * 2.
+}
+pub fn split(s: &Survey, i: usize, j: usize, ca: f64, cb: f64) -> Option<u8> {
+    let (a, b) = (s.rate(i)?, s.rate(j)?);
+    let relative = (ca + 10.) / (cb + 10.);
+    let odds = b / a * relative.clamp(0.5, 2.);
+    Some(((20. * odds / (1. + odds)).round() as u8).clamp(2, 18) * 5)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measured() {
+        let mut s:Survey=serde_json::from_str(r#"{"time":100,"paths":[{"local":"192.0.2.1","remote":"192.0.2.2","inner":"10.1.1.1","peer":"10.1.1.2","gre":[800,800],"direct":[5000,900]}]}"#).unwrap();
+        let mut b = s.paths[0].clone();
+        b.gre = Some([200., 200.]);
+        s.paths.push(b);
+        assert_eq!(split(&s, 0, 1, 100., 100.), Some(20));
+        assert!(split(&s, 0, 2, 100., 100.).is_none());
+        assert!(s
+            .alerts(0)
+            .contains(&"gre_below_direct_download".to_string()));
+        assert!(!s.valid(&[], 101));
+    }
+}

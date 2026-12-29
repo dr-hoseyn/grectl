@@ -22,6 +22,7 @@ pub struct Stats {
 #[serde(default)]
 pub struct Report {
     pub weights: Vec<u8>,
+    pub survey: crate::capacity::Survey,
     pub udp_replies: Vec<u64>,
     pub windows: Vec<[Stats; 3]>,
     pub udp: Vec<Stats>,
@@ -157,7 +158,7 @@ fn record(c: &Config, h: &Health, t: u64) -> anyhow::Result<()> {
             .as_u64()
             .is_some_and(|s| s / 3600 == hour && s / 60 != t / 60)
     });
-    rows.push(json!({"time":t,"paths":h.adaptive.windows.iter().map(|w|&w[1]).collect::<Vec<_>>(),"udp":h.adaptive.udp,"active":h.active,"weights":h.adaptive.weights,"state":h.state}));
+    rows.push(json!({"time":t,"paths":h.adaptive.windows.iter().map(|w|&w[1]).collect::<Vec<_>>(),"udp":h.adaptive.udp,"capacity":h.adaptive.survey,"active":h.active,"weights":h.adaptive.weights,"state":h.state}));
     crate::network::save(&file, &rows)
 }
 impl Engine {
@@ -278,9 +279,21 @@ impl Engine {
         };
         let best = (0..r.len())
             .filter(|&j| j != i && valid(j))
-            .min_by(|&x, &y| score(x).total_cmp(&score(y)));
+            .min_by(|&x, &y| {
+                crate::capacity::cost(h, x, score(x)).total_cmp(&crate::capacity::cost(
+                    h,
+                    y,
+                    score(y),
+                ))
+            });
         let proposed = if valid(i) {
-            best.map(|j| (j, ratio(score(i), score(j))))
+            best.map(|j| {
+                (
+                    j,
+                    crate::capacity::split(&h.adaptive.survey, i, j, score(i), score(j))
+                        .unwrap_or_else(|| ratio(score(i), score(j))),
+                )
+            })
         } else {
             None
         };

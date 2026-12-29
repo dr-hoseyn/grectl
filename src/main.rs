@@ -1,4 +1,5 @@
 mod adaptive;
+mod capacity;
 mod command;
 mod config;
 mod events;
@@ -104,6 +105,7 @@ impl PathMonitor {
         ensure!(i < paths.len(), "invalid active index");
         h.active = i;
         h.using_backup = i > 0;
+        h.adaptive.survey = capacity::Survey::load(c);
         self.history.update(c, &paths, &results, h);
         if paths.len() > 1 && !c.forward.is_empty() {
             if let Some((next, reason)) = self.selector.choose(i, &results, h, threshold, now()) {
@@ -138,6 +140,7 @@ impl PathMonitor {
             event("mtu_probe_error", &e.to_string())
         }
         self.sampler.capture(c, h);
+        h.profile.alerts.extend(h.adaptive.survey.alerts(i));
         let next = self.adaptive.step(c, h, &results, share);
         if next != share {
             switch(c, path, i, next)?;

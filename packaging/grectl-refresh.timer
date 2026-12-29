@@ -1,9 +1,9 @@
 [Unit]
-Description=Recheck grectl resource budget every minute
+Description=Recheck grectl resources and coordinate paired samples
 
 [Timer]
-OnActiveSec=60s
-OnUnitActiveSec=60s
+OnCalendar=*-*-* *:*:00 UTC
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

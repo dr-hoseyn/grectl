@@ -75,7 +75,7 @@ if [[ $role == remove ]]; then
   fi
  fi
  if cmp -s "$record" "$config"; then rm -f "$config"; else echo "Preserved modified $config"; fi
- rm -f "$record" /var/lib/grectl/gre1.health /var/lib/grectl/gre1.hours /var/lib/grectl/gre1.good
+ rm -f "$record" /var/lib/grectl/gre1.health /var/lib/grectl/gre1.hours /var/lib/grectl/gre1.good /var/lib/grectl/gre1.capacity
  exit 0
 fi
 setup_performance(){
@@ -86,6 +86,7 @@ setup_performance(){
  if [[ $bbr == on ]]; then "$helper" install-bbr </dev/null; fi
  "$helper" "$profile" "$bbr"
  systemctl enable --now grectl-refresh.timer
+ systemctl restart grectl-refresh.timer
  "$helper" status
 }
 if [[ $role == tune ]]; then

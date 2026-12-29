@@ -17,6 +17,17 @@ spec.loader.exec_module(t)
 
 
 class Tests(unittest.TestCase):
+    def test_trial(self):
+        for rate, action in [(80, "reverted gro"), (110, "kept gro")]:
+            rec = {"manual": [], "owned": {}}
+            desired = {"gro": "on", "gso": "on"}
+            rec["trial"] = t.queue_trial(rec, desired, {"gro":"off","gso":"off"}, 100, 0, 0)
+            self.assertEqual(desired, {"gro":"on"})
+            rec["owned"]["gro"] = ["off","on"]
+            t.queue_trial(rec, desired, {"gro":"on"}, rate, 0, 60)
+            self.assertEqual(rec["action"], action)
+            self.assertEqual("gro" in desired, rate == 110)
+
     def test_conntrack(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)

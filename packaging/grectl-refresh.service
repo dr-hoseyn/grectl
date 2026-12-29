@@ -6,4 +6,6 @@ After=grectl-performance.service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/grectl-tune refresh
+ExecStartPost=-/usr/bin/timeout 50 /usr/bin/grectl-calibrate
+TimeoutStartSec=100
 UMask=0077

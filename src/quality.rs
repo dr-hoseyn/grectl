@@ -78,7 +78,7 @@ impl Selector {
             } else {
                 0.
             };
-            v + (learned - v).clamp(-25., 25.) * 0.1 + udp + congestion
+            crate::capacity::cost(h, k, v + (learned - v).clamp(-25., 25.) * 0.1) + udp + congestion
         };
         let j = (0..r.len())
             .filter(|&j| j != i && r[j].is_some())
@@ -159,7 +159,7 @@ impl Selector {
 }
 pub fn cadence(base: u64, quality: &Quality, failed: bool) -> u64 {
     if failed || quality.loss_pct >= 8. || quality.jitter_ms >= 20. {
-        return (base / 2).max(1);
+        return if failed { 1 } else { (base / 2).max(1) };
     }
     if quality.samples >= 12 && quality.loss_pct == 0. && quality.jitter_ms < 5. {
         return (base + 1).min(5).max(base);

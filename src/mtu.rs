@@ -28,7 +28,7 @@ impl Discovery {
             && crate::health::now().saturating_sub(s.learned_at) >= 300
         {
             adjust_mtu(c, path, ceiling, false)?;
-            if probe(c, Some(ceiling - 28)).is_err() {
+            if (0..2).any(|_| probe(c, Some(ceiling - 28)).is_err()) {
                 adjust_mtu(c, path, s.mtu, true)?;
             }
             return Ok(());
@@ -49,7 +49,7 @@ impl Discovery {
         self.bad = 0;
         self.next = Some(Instant::now() + std::time::Duration::from_secs(30));
         for size in candidates(s.mtu) {
-            if probe(c, Some(size - 28)).is_ok() {
+            if (0..2).all(|_| probe(c, Some(size - 28)).is_ok()) {
                 adjust_mtu(c, path, size, true)?;
                 return Ok(());
             }

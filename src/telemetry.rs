@@ -221,10 +221,34 @@ fn counters(c: &Config) -> [u64; 4] {
         number(&format!("/sys/class/net/{}/statistics/{key}", c.name)).unwrap_or_default()
     })
 }
+fn socket_counts() -> [Option<usize>; 2] {
+    ["tcp", "udp"].map(|proto| {
+        let mut n = 0;
+        for family in ["", "6"] {
+            let path = format!("/proc/net/{proto}{family}");
+            let Ok(f) = fs::File::open(path) else {
+                if family.is_empty() {
+                    return None;
+                }
+                continue;
+            };
+            use std::io::BufRead;
+            for line in io::BufReader::new(f).lines().skip(1) {
+                let line = line.ok()?;
+                if proto == "udp" || line.split_whitespace().nth(3) == Some("01") {
+                    n += 1;
+                }
+            }
+        }
+        Some(n)
+    })
+}
 pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
     let mut prev = vec![[0; 4]; c.paths().len()];
     let mut last = Instant::now();
     let mut first = true;
+    let mut sockets = [None; 2];
+    let mut sampled = Instant::now();
     loop {
         let h: Health = serde_json::from_slice(&fs::read(report).context("start grectl first")?)?;
         let elapsed = last.elapsed().as_secs_f64().max(0.001);
@@ -249,6 +273,30 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
         );
         for (i, w) in h.adaptive.windows.iter().enumerate() {
             println!("Path {i} loss 10s/60s/15m  {:.1}/{:.1}/{:.1}%  UDP echo loss {:?}  congestion {:?}",w[0].loss,w[1].loss,w[2].loss,h.adaptive.udp.get(i).filter(|v|v.samples>0).map(|v|v.loss),h.adaptive.congested.get(i));
+        }
+        if first || sampled.elapsed().as_secs() >= 15 {
+            sockets = socket_counts();
+            sampled = Instant::now();
+        }
+        println!(
+            "Host TCP established / UDP sockets {:?}   Capacity samples Mb/s [down,up] age {:?}s",
+            sockets,
+            (h.adaptive.survey.time > 0).then(|| now().saturating_sub(h.adaptive.survey.time))
+        );
+        for (i, p) in h.adaptive.survey.paths.iter().enumerate() {
+            println!(
+                "Path {i} direct {:.2?}  GRE {:.2?}  BBR {:.2?}  CUBIC {:.2?}",
+                p.direct, p.gre, p.bbr, p.cubic
+            );
+        }
+        if let Ok(data) = fs::read(crate::root().join("queues.state")) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data) {
+                for p in c.paths() {
+                    if let Some(action) = v[&p.name]["action"].as_str() {
+                        println!("{} last optimization {}", p.name, action)
+                    }
+                }
+            }
         }
         println!("    PATH             RX Mb/s  TX Mb/s   RTT ms  JITTER    LOSS    MTU    DROPS");
         for (i, p) in c.paths().iter().enumerate() {

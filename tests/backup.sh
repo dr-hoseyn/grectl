@@ -72,6 +72,13 @@ for kind,port in [(1,443),(2,8080)]:
 PY
  kill -TERM "$pid"
  wait "$pid"
+ ip netns exec "$b" python3 packaging/calibrate.py "$tmp/b.toml" "$tmp/right" &
+ listener=$!
+ sleep 1
+ ip netns exec "$a" python3 packaging/calibrate.py "$tmp/a.toml" "$tmp/left"
+ wait "$listener"
+ python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["paths"]; assert len(p)==2 and all(min(r["gre"]+r["direct"])>0 for r in p)' "$tmp/left/gre1.capacity"
+ echo CALIBRATION_PASS
  A tunnel delete --confirm
  peer tunnel delete --confirm
  echo SPLIT_PASS
