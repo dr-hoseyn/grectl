@@ -76,6 +76,10 @@ impl Health {
         ] {
             s.push_str(&format!("grectl_{k} {v}\n"));
         }
+        s.push_str(&format!(
+            "grectl_capacity_weighting_available {}\n",
+            u8::from(crate::capacity::usable(&self.adaptive))
+        ));
         for (i, q) in self.quality.iter().enumerate() {
             if q.samples == 0 {
                 continue;

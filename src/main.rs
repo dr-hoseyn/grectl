@@ -142,6 +142,11 @@ impl PathMonitor {
         }
         self.sampler.capture(c, h);
         h.profile.alerts.extend(h.adaptive.survey.alerts(i));
+        for k in capacity::conflicts(&h.adaptive.survey, &h.adaptive.observed) {
+            h.profile
+                .alerts
+                .push(format!("probe_below_traffic_path_{k}"));
+        }
         let next = self.adaptive.step(c, h, &results, share);
         if next != share {
             switch(c, path, i, next)?;
@@ -190,6 +195,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
                 Ok(v) => {
                     c = v;
                     monitor = PathMonitor::default();
+                    h.adaptive = Default::default();
                     h.service = Default::default();
                     h.service_paths.clear();
                     dirty = true;

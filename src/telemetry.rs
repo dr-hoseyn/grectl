@@ -317,6 +317,16 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                     .then(|| format!("{}s", now().saturating_sub(h.adaptive.survey.time)))
             )
         );
+        if !h.adaptive.survey.paths.is_empty() {
+            println!(
+                "Capacity weighting {}",
+                if crate::capacity::usable(&h.adaptive) {
+                    "available"
+                } else {
+                    "suspended (incomplete or contradicted samples)"
+                }
+            );
+        }
         for (i, p) in h.adaptive.survey.paths.iter().enumerate() {
             println!(
                 "Path {i} direct {}  GRE {}  BBR {}  CUBIC {}",

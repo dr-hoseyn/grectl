@@ -7,6 +7,7 @@ use std::time::Duration;
 pub struct Rates {
     pub latest_mbps: Option<[f64; 2]>,
     pub peak_mbps: Option<[f64; 2]>,
+    pub repeated_mbps: Option<[f64; 2]>,
     pub windows: usize,
     pub interval_ms: u64,
 }
@@ -50,13 +51,18 @@ impl Meter {
         {
             self.samples.pop_front();
         }
+        let mut highest = [0_f64; 2];
+        let mut second = [0_f64; 2];
+        for (_, rate) in &self.samples {
+            for i in 0..2 {
+                second[i] = second[i].max(highest[i].min(rate[i]));
+                highest[i] = highest[i].max(rate[i]);
+            }
+        }
         Rates {
             latest_mbps: self.samples.back().map(|x| x.1),
-            peak_mbps: self
-                .samples
-                .iter()
-                .map(|x| x.1)
-                .reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])]),
+            peak_mbps: (!self.samples.is_empty()).then_some(highest),
+            repeated_mbps: (self.samples.len() >= 2).then_some(second),
             windows: self.samples.len(),
             interval_ms: self.interval_ms,
         }
@@ -79,6 +85,7 @@ mod tests {
         let v = m.observe(sec(20), Some([5001000, 2500000]));
         assert_eq!(v.latest_mbps, Some([3., 0.]));
         assert_eq!(v.peak_mbps, Some([3., 2.]));
+        assert_eq!(v.repeated_mbps, Some([1., 0.]));
         assert_eq!(m.observe(sec(21), Some([1000, 3000000])).windows, 0);
         assert_eq!(m.observe(sec(22), None).peak_mbps, None);
     }

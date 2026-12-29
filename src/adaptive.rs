@@ -295,7 +295,11 @@ impl Engine {
             best.map(|j| {
                 (
                     j,
-                    crate::capacity::split(&h.adaptive.survey, i, j, score(i), score(j))
+                    crate::capacity::usable(&h.adaptive)
+                        .then(|| {
+                            crate::capacity::split(&h.adaptive.survey, i, j, score(i), score(j))
+                        })
+                        .flatten()
                         .unwrap_or_else(|| ratio(score(i), score(j))),
                 )
             })

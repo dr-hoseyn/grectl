@@ -76,8 +76,32 @@ impl Survey {
         Some((down * up).sqrt())
     }
 }
+// Require two completed windows that contradict a short sample. Treat
+// repeated traffic as a lower bound, never as the link's true ceiling.
+pub fn conflicts(s: &Survey, observed: &[crate::observed::Rates]) -> Vec<usize> {
+    s.paths
+        .iter()
+        .zip(observed)
+        .enumerate()
+        .filter_map(|(i, (p, obs))| {
+            let short = p.gre?;
+            let proven = obs.repeated_mbps?;
+            (obs.windows >= 3 && (0..2).any(|j| proven[j] > 1. && proven[j] > short[j] * 2.))
+                .then_some(i)
+        })
+        .collect()
+}
+pub fn usable(report: &crate::adaptive::Report) -> bool {
+    let s = &report.survey;
+    !s.paths.is_empty()
+        && s.paths.iter().all(|p| p.gre.is_some())
+        && conflicts(s, &report.observed).is_empty()
+}
 // Lower cost wins. Compare capacity only when both sides have a recent sample.
 pub fn cost(h: &Health, k: usize, base: f64) -> f64 {
+    if !usable(&h.adaptive) {
+        return base;
+    }
     let s = &h.adaptive.survey;
     let (Some(a), Some(b)) = (s.rate(h.active), s.rate(k)) else {
         return base;
@@ -121,5 +145,22 @@ mod tests {
             .alerts(0)
             .contains(&"gre_below_direct_download".to_string()));
         assert!(!s.valid(&[], 101));
+        let mut h = Health::default();
+        h.adaptive.survey = s;
+        let rate = crate::observed::Rates {
+            windows: 4,
+            peak_mbps: Some([5000., 5000.]),
+            repeated_mbps: Some([50., 210.]),
+            ..Default::default()
+        };
+        h.adaptive.observed = vec![rate; 2];
+        assert!(usable(&h.adaptive));
+        h.adaptive.observed[1].repeated_mbps = Some([401., 30.]);
+        assert_eq!(conflicts(&h.adaptive.survey, &h.adaptive.observed), vec![1]);
+        assert_eq!(cost(&h, 0, 42.), 42.);
+        h.adaptive.observed[1].windows = 2;
+        assert!(usable(&h.adaptive));
+        h.adaptive.survey.paths[1].gre = None;
+        assert!(!usable(&h.adaptive));
     }
 }
