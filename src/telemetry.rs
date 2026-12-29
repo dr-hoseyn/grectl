@@ -58,6 +58,7 @@ fn cpu() -> Option<(u64, u64)> {
 pub struct Sampler {
     last: Option<(u64, u64)>,
     cursor: usize,
+    drops: u64,
 }
 impl Sampler {
     pub fn capture(&mut self, c: &Config, h: &mut Health) {
@@ -90,6 +91,18 @@ impl Sampler {
         if p.cpu_pct.is_some_and(|x| x >= 90.) {
             p.alerts.push("host_cpu_busy".into())
         }
+        let drops = c
+            .paths()
+            .iter()
+            .map(|d| {
+                let v = counters(d);
+                v[2].saturating_add(v[3])
+            })
+            .sum::<u64>();
+        if drops > self.drops && self.last.is_some() {
+            p.alerts.push("tunnel_drops".into())
+        }
+        self.drops = drops;
         h.mtu = c.paths().iter().map(mtu).collect();
         if c.forward.is_empty() || h.checked.saturating_sub(h.service.checked) < 15 {
             return;

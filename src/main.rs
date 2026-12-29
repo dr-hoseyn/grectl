@@ -176,6 +176,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
                     c = v;
                     monitor = PathMonitor::default();
                     h.service = Default::default();
+                    h.service_paths.clear();
                     dirty = true;
                     event("reloaded", &c.name);
                     retry = Instant::now();
@@ -355,7 +356,7 @@ fn execute() -> Result<()> {
         }
         "profile" => {
             let h: Health = serde_json::from_slice(&fs::read(file(&c, "health"))?)?;
-            json!({"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
+            json!({"active":h.active,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
         }
         "config validate" => json!({"valid":true,"tunnel":c.name,"mappings":c.mappings()?.len()}),
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),

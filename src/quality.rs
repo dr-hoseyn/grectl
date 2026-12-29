@@ -72,11 +72,24 @@ impl Selector {
                     .cmp(&(svc(b) == Some(false)))
                     .then_with(|| cost(a).total_cmp(&cost(b)))
             });
-        if j != self.candidate {
+
+        let Some(mut j) = j else {
             self.wins = 0;
-            self.candidate = j;
+            self.candidate = None;
+            return None;
+        };
+        if i != 0
+            && r[0].is_some()
+            && svc(0) != Some(false)
+            && cost(0) <= cost(j) * 1.05 + 2.
+            && h.quality[0].loss_pct <= h.quality[j].loss_pct
+        {
+            j = 0;
         }
-        let j = j?;
+        if self.candidate != Some(j) {
+            self.wins = 0;
+            self.candidate = Some(j);
+        }
         if self.misses >= threshold {
             return Some((j, "outage"));
         }
@@ -141,6 +154,26 @@ pub fn cadence(base: u64, quality: &Quality, failed: bool) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn healthy_service_wins() {
+        let q = Quality {
+            samples: 12,
+            cost: Some(50.),
+            ..Default::default()
+        };
+        let mut h = crate::health::Health {
+            quality: vec![q; 3],
+            service_paths: vec![Some(false), Some(false), Some(true)],
+            ..Default::default()
+        };
+        let mut s = Selector::default();
+        for t in 0..2 {
+            assert!(s.choose(0, &[Some(1.); 3], &h, 3, t).is_none());
+        }
+        assert_eq!(s.choose(0, &[Some(1.); 3], &h, 3, 2), Some((2, "service")));
+        h.service_paths.clear();
+        assert!(s.choose(0, &[Some(1.); 3], &h, 3, 3).is_none());
+    }
     #[test]
     fn window() {
         let mut w = Window::default();

@@ -33,6 +33,10 @@ if [[ ${1:-} == backup* ]]; then
   source tests/backup.sh
   exit 0
 fi
+if [[ ${1:-} == load ]]; then
+  source tests/load.sh
+  exit 0
+fi
 if [[ ${1:-} == quality ]]; then
   source tests/quality.sh
   exit 0

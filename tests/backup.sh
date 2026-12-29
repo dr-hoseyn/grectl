@@ -21,6 +21,18 @@ if [[ $1 == backup4 ]]; then
  ip -n "$a" addr add 198.18.1.1/30 dev wan
  ip -n "$b" addr add 198.18.1.2/30 dev wan
  sed -i 's/2001:db8:99::/198.18.1./g' "$tmp/a.toml" "$tmp/b.toml"
+ for host in a b; do
+   i=1
+   if [[ $host == b ]]; then i=2; fi
+   cat >> "$tmp/$host.toml" <<EOF
+
+[[backups]]
+local = "2001:db8:99::$i"
+remote = "2001:db8:99::$((3-i))"
+inner = "10.77.2.$i"
+peer = "10.77.2.$((3-i))"
+EOF
+ done
 fi
 peer(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c "$tmp/b.toml" "$@"; }
 peer apply
@@ -33,6 +45,7 @@ sleep 2
 A health
 ip netns exec "$u" python3 tests/echo.py 8443
 if [[ $1 == backup4 ]]; then
+ ip -n "$b" link set gre1_2 down
  ip netns exec "$a" tc qdisc add dev gre1 root netem delay 65ms 5ms
  for i in {1..30}; do
    if A health | grep -q '"switch_reason": "quality"'; then break; fi
@@ -47,6 +60,18 @@ fi
 sleep 7
 A health | grep '"using_backup": true'
 ip netns exec "$u" python3 tests/echo.py 8443 10.77.1.1
+if [[ $1 == backup4 ]]; then
+ ip -n "$b" link set gre1_2 up
+ ip -n "$b" link set gre1 down
+ ip -n "$b" link set gre1_b down
+ for i in {1..18}; do
+   if A health | grep -q '"active": 2'; then break; fi
+   sleep 1
+ done
+ A health | grep '"active": 2'
+ ip netns exec "$u" python3 tests/echo.py 8443 10.77.2.1
+ ip -n "$b" link set gre1_b up
+fi
 ip -n "$b" link set gre1 up
 # Quality-based failback waits through the cooldown and rolling history.
 for i in {1..55}; do
