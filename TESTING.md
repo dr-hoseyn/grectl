@@ -1,5 +1,62 @@
 # Test and performance report
 
+## Release 0.7.0
+
+### Verification
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52615412391) built the release package from f0fc6e1. Its SHA-256 is `67420c095c526cff58dfbf16addc258b85221d572e04b7f6b72522a29932cb56`. The WAN trial used the executable extracted from that package and the executable from the 0.6.0 release. Only documentation changed after this build.
+
+- 21 Rust, 12 tuning and 5 admin tests passed. Clippy emitted two style warnings.
+- The package bootstrap, deliberate post-upgrade failure, real APT downgrade to 0.6.0 and successful retry passed on an Ubuntu 24.04 runner.
+- Linux namespace tests exercised MTU reduction and MSS, IPv4 and IPv6 backup, capacity collection over both transports, 120 TCP and 120 UDP flow decisions, and 10,000 live TCP connections. The calibration integration test invoked the two helpers directly. It did not wait for the full timer schedule.
+
+### Ten-minute paired VPS trial
+
+The hosts had six and eight logical CPUs. Both managers ran throughout the same ten-minute window. The benchmark sent TCP payload in consecutive stages. The first used the public IPv4 link directly. The next two used a client in an isolated ingress network namespace, selective NAT and a private service via GRE, with a primary IPv4 and backup IPv6 path. Both versions initially had balancing off. In the fourth stage the 0.7 ingress reloaded with balancing enabled. Timings include warmup and the wait for path eligibility. A short directional calibration began near the end of stage three after its scheduled bulk slots.
+
+The test used per-socket TCP algorithms on the two senders. It left the host-wide CUBIC defaults intact and did not install the package or tune the VPS kernels. Download means bytes received in Iran. Upload means bytes reported by the foreign receiver. The client-to-ingress Internet leg is outside this test. Each observation uses a seven-second scheduled window including TCP startup. Within each stage the round order was BBR, CUBIC, BBR. Each round tested download and upload first with one TCP stream and then with eight parallel streams. Rates are decimal Mbit/s.
+
+**Raw observations in BBR / CUBIC / BBR order**
+
+| Stage | Download 1 | Upload 1 | Download 8 | Upload 8 |
+|---|---:|---:|---:|---:|
+| Direct IPv4 | 94.779 / 2.166 / 92.828 | 197.582 / 200.428 / 189.568 | 714.205 / 25.417 / 808.703 | 1565.749 / 1527.625 / 1518.263 |
+| 0.6 auto | 106.764 / 1.297 / 137.837 | 199.229 / 197.432 / 210.239 | 647.875 / 16.057 / 639.215 | 1462.089 / 952.407 / 1530.546 |
+| 0.7 auto | 101.187 / 2.447 / 92.608 | 202.825 / 184.849 / 192.489 | 603.873 / 14.96 / 596.143 | 1464.711 / 1071.944 / 1467.557 |
+| 0.7 balance enabled | 102.049 / 1.846 / 67.635 | 185.898 / 151.969 / 186.122 | 698.159 / 19.031 / 431.391 | 1512.87 / 980.344 / 1482.612 |
+
+**Means of the two BBR rounds, Mbit/s**
+
+| Stage | Download 1 | Upload 1 | Download 8 | Upload 8 |
+|---|---:|---:|---:|---:|
+| Direct IPv4 | 93.80 | 193.58 | 761.45 | 1542.01 |
+| 0.6 auto | 122.30 | 204.73 | 643.55 | 1496.32 |
+| 0.7 auto | 96.90 | 197.66 | 600.01 | 1466.13 |
+| 0.7 balance enabled | 84.84 | 186.01 | 564.78 | 1497.74 |
+
+The primary stayed active through the initial three stages. Both hosts supported BBR. The service sender selected BBR or CUBIC for the download sockets, and the test client selected it for upload. TCP default changes on an ingress that only forwards packets cannot choose a remote sender's algorithm.
+
+The short calibration completed on both IPv4 and IPv6, including direct and tunneled transfers. The ingress flagged asymmetry on the direct IPv4 link too. The short probes are useful for relative ranking, with much lower rates than the sustained runs on this high-latency path. They should not be read as a link speed test. The first 0.7 split was 65/35 at second 378, two seconds into the first download slot in that stage. Established flows keep their original binding.
+
+The 0.7 single-path eight-stream BBR download reached 78.8% of the direct reference, below the 90% target. Upload reached 95.1%. Compared with 0.6 the same two means were 6.8% and 2.0% lower. Version, algorithm and path effects must be kept separate. The largest observed difference was between sender congestion algorithms for downloads, including direct traffic. Sequential short slots, two BBR rounds and only one CUBIC round per stage are insufficient to establish causality or a sustained speed guarantee.
+
+With balancing enabled the eight-stream upload mean rose slightly over single-path 0.7, while the two download observations varied from 431.391 to 698.159 Mbit/s. Single-path failover remains the default.
+
+### Health during the trial
+
+From second 486 to second 512, ingress dropped both local and forwarded outbound IPv4 traffic on the two primary GRE devices. The temporary rules counted 90 local and 10 forwarded packets. Both versions started the incident on the primary. Version 0.7 was also assigning 40% of new connections to the backup just before the block. The manager recorded a switch to IPv6 after approximately 7 seconds on 0.6 and 3 seconds on 0.7. Of the echo probes started during the block, 0.6 completed 7/9 TCP and 9/13 UDP. Version 0.7 completed 9/9 TCP and 12/13 UDP. This was a single incident with different pre-existing backup use. The numbers do not predict a worst-case recovery time, and the trial did not test migration of existing sessions.
+
+Across the entire window, the client opened a TCP echo connection approximately every three seconds and sent a 96-byte UDP echo approximately every two seconds for each version. The socket timeout was 1.7 seconds. Medians use successful attempts. CPU includes the manager and waited children as a percentage of one core. It excludes most kernel forwarding work, the benchmark and separate calibration helper.
+
+| Measurement | 0.6 | 0.7 |
+|---|---:|---:|
+| TCP echo success and median | 193/195, 201.3 ms | 195/195, 207.4 ms |
+| UDP echo success and median | 283/293, 100.5 ms | 287/293, 103.1 ms |
+| Ingress CPU and mean RSS | 1.77%, 1695 KiB | 1.72%, 1688 KiB |
+| Service CPU and mean RSS | 2.28%, 1666 KiB | 2.62%, 1718 KiB |
+
+Version 0.7 returned to primary at second 566 and resumed 65/35 sharing at second 583. Version 0.6 was still on backup at the last snapshot. The ingress lab supervisor reached its 600-second timeout during teardown after all 48 bulk slots and the echo series had completed. The remaining test devices, namespace, forwarding and firewall state were explicitly cleaned up and checked on both hosts. No persistent installation was made.
+
 ## Release 0.6.0
 
 ### Linux verification

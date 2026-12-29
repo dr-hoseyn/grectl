@@ -56,6 +56,14 @@ At each refresh the helper compares host UDP send and receive buffer error count
 
 Correlated RTT inflation and TCP retransmissions warrant reviewing the current congestion control algorithm. The daemon reports this condition without changing the host default while connections are active.
 
+### Queue trials in 0.7
+
+On each eligible managed device the auto profile stages at most one new change per sample among GRO, GSO, TSO, RPS and transmit queue length. The next interval must show at least 5% higher combined byte rate without an increase in drops per second, or fewer drops with at least 95% of baseline throughput. A late evaluation beyond 150 seconds also fails. An unsuccessful new setting is withdrawn and enters a 15-minute cooldown. A change to a previously managed value first restores the prior setting, then normal ownership cleanup applies. These are passive observations under changing demand. Other tuning actions, including host buffer targets, follow their own limits.
+
+A separate XPS check applies only on managed devices with two or more transmit queues and at least one usable CPU per queue. It partitions the available CPU list across unused masks during high load or in throughput mode. A pre-existing nonzero mask prevents claiming the set. This has no effect on a single transmit queue. Use `sudo grectl-tune restore` for tracked tuning changes.
+
+The [active measurement protocol](README.md#directional-path-samples) compares BBR and CUBIC on individual local sockets. It does not set the algorithm for remote clients or existing services. The installer retains its BBR default. Slow samples alone never change that host setting.
+
 ## Connection tracking
 
 The auto profile checks the host conntrack table when applied and at each one-minute refresh. If usage reaches 80% and the current limit matches the bucket count, grectl may make one increase of up to 25%. A conservative sizing estimate limits the new entry count to 2% of effective RAM at 1 KiB per entry. This heuristic cannot guarantee actual memory usage. The helper skips unknown or larger limits and keeps its increase until profile change, restore or reboot. An operator change after tuning takes precedence. Choose balanced if you manage these limits separately. See `sudo grectl profile` for current count, limit, percentage and alerts.
