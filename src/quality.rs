@@ -61,7 +61,11 @@ impl Selector {
             }
         };
         let cost = |k: usize| {
-            let v = h.quality[k].cost.unwrap_or(1e6);
+            let q = &h.quality[k];
+            // A single missed echo can remain in the window for twelve
+            // decisions. Keep it visible but limit its influence on routing.
+            let isolated = (q.loss_pct * q.samples as f64 - 100.).abs() < 0.01;
+            let v = q.cost.unwrap_or(1e6) - if isolated { 4.5 * q.loss_pct } else { 0. };
             let learned = h.hourly_ms.get(k).copied().flatten().unwrap_or(v);
             v + (learned - v).clamp(-25., 25.) * 0.1
         };
@@ -177,6 +181,17 @@ mod tests {
         assert_eq!(s.choose(0, &[Some(1.); 3], &h, 3, 2), Some((2, "service")));
         h.service_paths.clear();
         assert!(s.choose(0, &[Some(1.); 3], &h, 3, 3).is_none());
+    }
+    #[test]
+    fn isolated_loss_does_not_move_traffic() {
+        let mut a = Window::default();
+        let mut b = Window::default();
+        let mut selector = Selector::default();
+        for n in 0..24 {
+            let r = if n == 10 { None } else { Some(100.) };
+            let q = [a.record(r), b.record(Some(98.))];
+            assert!(selector.decision(false, [r, Some(98.)], &q, 3, n).is_none());
+        }
     }
     #[test]
     fn window() {
