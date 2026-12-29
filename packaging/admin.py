@@ -1,0 +1,220 @@
+#!/usr/bin/python3 -I
+"""Packaged gre1 management. Never evaluate user text as shell commands."""
+import json, os, sys, tempfile, subprocess, time, hashlib, urllib.request, re
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
+from pathlib import Path
+os.umask(0o077)
+os.environ["PATH"]="/usr/sbin:/usr/bin:/sbin:/bin"
+cfg=Path("/etc/grectl/gre1.toml")
+root=Path("/var/lib/grectl")
+saved=root/"gre1.good"
+unit="grectl@gre1.service"
+
+def call(*args,check=True,output=False):
+    return subprocess.run(args,check=check,stdout=subprocess.PIPE if output else None,text=True)
+
+def get(*args):
+    return call(*args,output=True).stdout
+
+def health():
+    return json.loads((root/"gre1.health").read_text())
+
+def atomic(path,data):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as t:
+        t.write(data)
+        t.flush()
+        os.fsync(t.fileno())
+    os.replace(t.name,path)
+
+def preflight(path):
+    conf=tomllib.loads(Path(path).read_text())
+    for i,p in enumerate([conf]+([conf["backup"]] if "backup" in conf else [])+conf.get("backups",[])):
+        dev="grepf"+str(os.getpid())
+        name="gre1" if i==0 else "gre1_b" if i==1 else f"gre1_{i}"
+        peer=p["peer"]
+        call("ip","route","get",p["remote"],"from",p["local"])
+        existing=call("ip","link","show",name,output=True,check=False).returncode==0
+        if not existing:
+            if get("ip","-4","-o","addr","show","to",p["inner"]+"/32").strip():
+                raise ValueError("Inner address occupied")
+            kind="ip6gre" if ":" in p["remote"] else "gre"
+            call("ip","link","add",dev,"type",kind,"local",p["local"],"remote",p["remote"])
+        try:
+            if not existing:
+                call("ip","addr","add",p["inner"]+"/32","dev",dev)
+                call("ip","link","set",dev,"up")
+                call("ip","route","add",peer+"/32","dev",dev)
+            ok=call("ping","-n","-I",name if existing else dev,"-c","2","-W","1",peer,check=False).returncode==0
+            print(name,"GRE peer replied" if ok else "No reply yet. Check peer setup, GRE protocol 47, ICMP and routing.")
+        finally:
+            if not existing:call("ip","link","del",dev)
+
+def doctor():
+    call("grectl","config","validate")
+    call("grectl","diagnose",check=False)
+    s=json.loads(get("grectl","status"))
+    for n,path in enumerate(s["paths"]):
+        if not path:
+            print("Unavailable path or missing route",n)
+            continue
+        dev=path["device"]
+        print("Underlay",dev)
+        call("ip","-s","link","show",dev,check=False)
+        call("ethtool","-k",dev,check=False)
+        if path["ip_forward"]=="0" and "[[forward]]" in cfg.read_text():
+            print("IPv4 forwarding disabled")
+    state=json.loads((root/"gre1.json").read_text())
+    if state.get("rules"):
+        live=call("nft","-s","list","table","ip","grectl_gre1",output=True,check=False)
+        print("Managed firewall matches",live.returncode==0 and live.stdout.strip()==state["rules"].strip())
+    print("Inspect other input and forward chains if protocol 47 or forwarded traffic fails")
+    print("\n".join(l for l in get("nft","list","ruleset").splitlines() if any(k in l for k in ("hook input","hook forward","drop","reject"))))
+    call("grectl","profile",check=False)
+    call("journalctl","-u",unit,"-n","15","--no-pager",check=False)
+
+def change(new):
+    old=cfg.read_bytes()
+    if old==new:return
+    with tempfile.TemporaryDirectory(dir=root) as d:
+        candidate=Path(d)/"candidate"
+        candidate.write_bytes(new)
+        call("grectl","-c",str(candidate),"config","validate")
+        if not (root/"gre1.setup").exists():raise ValueError("Requires packaged setup")
+        if not good() and new!=saved.read_bytes():raise ValueError("Current tunnel must be healthy before edits")
+        if good():atomic(saved,old)
+        before=tomllib.loads(old.decode())
+        after=tomllib.loads(new.decode())
+        topology=any(before.get(k)!=after.get(k) for k in ("backup","backups"))
+        if topology:
+            print("Both hosts must be configured. This recreates managed links.")
+            if input("Type APPLY to continue: ")!="APPLY":return
+        try:
+            if topology:
+                call("systemctl","stop",unit)
+                call("grectl","tunnel","delete","--confirm")
+            atomic(cfg,new)
+            if topology:call("grectl","apply")
+            call("systemctl","restart" if topology else "reload",unit)
+            start=int(time.time())
+            for _ in range(25):
+                time.sleep(1)
+                if good() and health()["checked"]>start and matches(after) and health()["service"]["ok"] is not False and not health().get("backup_error"):
+                    print("Applied")
+                    return
+            raise ValueError("Candidate failed health check")
+        except (Exception,KeyboardInterrupt):
+            if cfg.read_bytes()==new:
+                if topology:
+                    call("systemctl","stop",unit)
+                    call("grectl","tunnel","delete","--confirm",check=False)
+                atomic(cfg,old)
+            call("systemctl","restart",unit)
+            print("Previous configuration restored. Check grectl health.")
+            raise
+
+def matches(after):
+    state=json.loads((root/"gre1.json").read_text())["cfg"]
+    for k in ("backup","backups","forward"):
+        values=after.get(k,[] if k!="backup" else None)
+        if k=="forward":values=[{"targets":None,**v} for v in values]
+        if state.get(k)!=values:return False
+    return True
+
+def good():
+    h=health()
+    return h["state"]=="healthy" and time.time()-h["checked"]<70 and not h.get("error")
+
+def manage(choice):
+    s=tomllib.loads(cfg.read_text())
+    for k in ("forward","backups","backup"):s.setdefault(k,None if k=="backup" else [])
+    print(cfg.read_text())
+    if choice=="2":
+        if not s["forward"]:raise ValueError("Manage ports on ingress")
+        rules=input("Replacement list (tcp:443:8443,both:8000-8100): ")
+        if not rules:return
+        s["forward"]=[]
+        for item in rules.split(","):
+            m=re.fullmatch(r"(tcp|udp|both):([0-9-]+)(?::([0-9-]+))?",item.strip())
+            if not m:raise ValueError("Invalid rule")
+            proto,src,dst=m.groups()
+            if proto!="udp":
+                for line in get("ss","-Hltnp").splitlines():
+                    if "sshd" in line:
+                        port=int(line.split()[3].split(":")[-1])
+                        bounds=list(map(int,src.split("-")))
+                        if bounds[0]<=port<=bounds[-1]:raise ValueError("SSH listener")
+            s["forward"].append(dict(protocol=proto,ports=[src],targets=[dst or src]))
+    else:
+        peers=input("Replacement peer IPs separated by commas, or NONE: ")
+        if not peers:return
+        local=input("Matching local IPs (empty for automatic): ") if peers!="NONE" else ""
+        args=["grectl-setup","iran" if s["forward"] else "foreign","--print","--local",s["local"],"--peer",s["remote"]]
+        if s["forward"]:args+=["--ports","tcp:47153","--ssh-port","22"]
+        if peers!="NONE":args+=["--backup",peers,"--backup-local",local]
+        with tempfile.TemporaryDirectory(dir=root) as d:
+            f=Path(d)/"temp"
+            f.write_text(get(*args))
+            b=tomllib.loads(f.read_text())
+            b.setdefault("backup",None)
+            b.setdefault("backups",[])
+        for k in ("backup","backups"):s[k]=b[k]
+    new=get_json_config(s)
+    print(new.decode())
+    if input("Type YES to apply: ")=="YES":change(new)
+
+def get_json_config(s):
+    def lines(obj):
+        return "".join(k+" = "+json.dumps(v)+"\n" for k,v in obj.items() if v is not None)
+    data=lines({k:v for k,v in s.items() if k not in ("forward","backup","backups")})
+    if s["backup"]:data+="[backup]\n"+lines(s["backup"])
+    for k in ("backups","forward"):
+        for item in s[k]:data+="[["+k+"]]\n"+lines(item)
+    return data.encode()
+
+def update():
+    info=json.load(urllib.request.urlopen("https://api.github.com/repos/dr-hoseyn/grectl/releases/latest",timeout=20))
+    tag=info["tag_name"]
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+",tag):raise ValueError("Bad release")
+    if call("dpkg","--compare-versions",tag[1:],"gt",get("grectl","--version").strip(),check=False).returncode:
+        print("Already current")
+        return
+    name="grectl_"+tag[1:]+"_amd64.deb"
+    asset=next(x for x in info["assets"] if x["name"]==name)
+    if input("Install "+tag+"? Type YES: ")!="YES":return
+    with tempfile.TemporaryDirectory() as d:
+        f=Path(d)/name
+        with urllib.request.urlopen("https://github.com/dr-hoseyn/grectl/releases/download/"+tag+"/"+name,timeout=60) as r:
+            f.write_bytes(r.read(32*1024*1024))
+        if "sha256:"+hashlib.sha256(f.read_bytes()).hexdigest()!=asset.get("digest"):raise ValueError("Package checksum mismatch")
+        call("apt-get","install","-y","--no-remove",str(f))
+        call("grectl-setup","upgrade")
+
+def menu():
+    while True:
+        call("grectl","dashboard","--once",check=False)
+        print("1 Live dashboard   2 Ports   3 Backup paths   4 Diagnostics\n5 Performance   6 Restart   7 Update   8 Uninstall   9 Restore   0 Exit")
+        try:
+            op=input("> ").strip()
+            if op=="0":return
+            if op=="1":call("grectl","dashboard")
+            elif op in ("2","3"):manage(op)
+            elif op=="4":doctor()
+            elif op=="5":call("grectl-setup","tune","--profile",input("auto/balanced/throughput: "))
+            elif op=="6":call("systemctl","restart",unit)
+            elif op=="7":update()
+            elif op=="8" and input("Type REMOVE: ")=="REMOVE":
+                call("grectl-setup","remove")
+                call("apt-get","remove","grectl")
+                return
+            elif op=="9":change(saved.read_bytes())
+        except EOFError:return
+        except (Exception,KeyboardInterrupt) as e:print("Action stopped",e)
+
+if __name__=="__main__":
+    if os.geteuid()!=0:sys.exit("Use sudo")
+    if sys.argv[1]=="preflight":preflight(sys.argv[2])
+    elif sys.argv[1]=="doctor":doctor()
+    else:menu()

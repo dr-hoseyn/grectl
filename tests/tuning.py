@@ -29,6 +29,12 @@ class Tests(unittest.TestCase):
             limit.write_text("66000")
             self.assertEqual(t.conntrack_target({}, 8192, base), {})
 
+    def test_pressure(self):
+        self.assertTrue(t.pressure([0,0,0],[6000000,0,0],300))
+        self.assertTrue(t.pressure([0,0,0],[1,1,9],300))
+        self.assertFalse(t.pressure([22,0,0],[1,1,9],300))
+        self.assertFalse(t.pressure([1,1,1],[20,1,1],300))
+
     def test_auto(self):
         self.assertEqual(t.limits("auto",8,8192),32)
         self.assertEqual(t.limits("auto",8,4096),16)

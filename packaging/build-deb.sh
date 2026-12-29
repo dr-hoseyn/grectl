@@ -16,13 +16,14 @@ Section: net
 Priority: optional
 Maintainer: dr-hoseyn <95236112+dr-hoseyn@users.noreply.github.com>
 Homepage: https://github.com/dr-hoseyn/grectl
-Depends: bash, coreutils, diffutils, iproute2, iputils-ping, kmod, nftables, procps, python3 (>= 3.9), systemd, util-linux
+Depends: bash, coreutils, diffutils, ethtool, python3 (>= 3.11) | python3-tomli, iproute2, iputils-ping, kmod, nftables, procps, python3 (>= 3.9), systemd, util-linux
 Description: Linux point-to-point GRE manager with selective TCP and UDP forwarding
  Installs a Rust CLI, a local configuration wizard, optional performance
  settings and systemd units. Network setup is an explicit separate command.
 EOF
 install -m 0755 packaging/prerm "$root/DEBIAN/prerm"
 install -m 0755 target/release/grectl "$root/usr/bin/grectl"
+install -m 0755 packaging/admin.py "$root/usr/bin/grectl-admin"
 install -m 0755 setup.sh "$root/usr/bin/grectl-setup"
 install -m 0755 packaging/tune.py "$root/usr/bin/grectl-tune"
 for unit in packaging/*.service packaging/*.timer; do

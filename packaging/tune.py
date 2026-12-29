@@ -100,7 +100,7 @@ def limits(profile, capacity, ram_mb):
 
 
 def queues():
-    for name in ("gre1", "gre1_b"):
+    for name in ("gre1", "gre1_b", *(f"gre1_{i}" for i in range(2,9))):
         device = DEV / name
         try:
             if read(device / "ifalias") != "grectl:" + name:
@@ -110,6 +110,85 @@ def queues():
                 yield rx[0] / "rps_cpus"
         except OSError:
             continue
+
+
+def pressure(prev, current, seconds):
+    if seconds <= 0 or seconds > 900 or any(a>b for a,b in zip(prev,current)):
+        return False
+    packets, drops, tx_drops = (b-a for a,b in zip(prev,current))
+    return packets/seconds >= 20000 or drops+tx_drops >= 10
+
+
+def features(name):
+    result=subprocess.run(["ethtool","-k",name],text=True,capture_output=True,timeout=4)
+    return {key:m[1] for key,field in (("gro","generic-receive-offload"),("gso","generic-segmentation-offload"))
+            if (m:=re.search("^"+field+r": (on|off)$",result.stdout,re.M))}
+
+
+def hardware(profile,cpus,capacity,ram,restoring=False):
+    # Restrict adjustments to grectl single-queue GRE devices. Never change WAN NIC flags.
+    path=ROOT/"queues.state"
+    data=json.loads(path.read_text()) if path.exists() else {}
+    active={}
+    now=time.monotonic()
+    for queue in queues():
+        dev=queue.parents[2]
+        try:
+            name=dev.name
+            idx=index(queue)
+            counters=[int(read(dev/"statistics"/k)) for k in ("rx_packets","rx_dropped","tx_dropped")]
+            rec=data.get(name,{})
+            if rec.get("index")!=idx:
+                rec={"index":idx,"owned":{},"manual":[]}
+            active[name]=rec
+            busy=pressure(rec.get("counts",counters),counters,now-rec.get("at",now))
+            rec.update(counts=counters,at=now)
+            rec["quiet"]=0 if busy else rec.get("quiet",0)+1
+            high=profile=="throughput" or (profile=="auto" and rec["quiet"]<2 and (busy or rec.get("busy",False)))
+            rec["busy"]=high
+            vals=features(name)
+            vals["txqueuelen"]=read(dev/"tx_queue_len")
+            desired={}
+            if high and ram>=2048 and capacity>=2 and not restoring:
+                desired={"gro":"on","gso":"on"}
+                if len(cpus)>1:
+                    desired["rps"]=mask(cpus)
+                if vals["txqueuelen"]=="1000" or "txqueuelen" in rec["owned"]:
+                    desired["txqueuelen"]="2048" if capacity>=4 else "1500"
+            vals["rps"]=normalized(queue,read(queue))
+            print(name,"pressure",busy,"features",vals)
+            for k,value in vals.items():
+                owned=rec["owned"].get(k)
+                if owned and value!=owned[1]:
+                    rec["manual"].append(k)
+                    del rec["owned"][k]
+                    continue
+                if k in rec["manual"] or (k not in desired and not owned):
+                    continue
+                if k=="rps" and not owned and value!="0x0":
+                    continue
+                target=desired.get(k) if k in desired else owned[0]
+                if k=="rps":
+                    target=normalized(queue,target)
+                if target==value:continue
+                if index(queue)!=idx or read(dev/"ifalias")!="grectl:"+name:break
+                if k=="rps":
+                    queue.write_text(mask([i for i in range(int(target,16).bit_length()) if int(target,16)&(1<<i)])+"\n" if target!="0x0" else "0\n")
+                elif k=="txqueuelen":
+                    subprocess.run(["ip","link","set","dev",name,k,target],check=True,timeout=4)
+                else:
+                    subprocess.run(["ethtool","-K",name,k,target],check=True,timeout=4)
+                if k in desired:
+                    rec["owned"][k]=[owned[0] if owned else value,target]
+                else:
+                    del rec["owned"][k]
+                save(path,{**data,**active})
+        except (OSError,ValueError,subprocess.SubprocessError) as exc:
+            print("Queue tuning skipped",exc,file=sys.stderr)
+    save(path,active)
+    if restoring and not any(r["owned"] for r in active.values()):
+        path.unlink(missing_ok=True)
+    return any(r.get('busy') for r in active.values())
 
 
 def update(state, key, target):
@@ -262,6 +341,9 @@ def apply(profile, bbr, state, refresh=False):
             desired[str(CC)] = "bbr"
         else:
             print("WARNING: BBR unavailable. Keeping current TCP default.", file=sys.stderr)
+    busy=hardware(profile,cpus,capacity,ram)
+    if busy and profile=="auto" and cap and ram>=4096 and capacity>=4:
+        cap=min(cap+8,ram//256,40)
     if cap:
         for name in ("tcp_rmem", "tcp_wmem"):
             path = NET / name
@@ -269,9 +351,6 @@ def apply(profile, bbr, state, refresh=False):
             fields = original.split()
             if int(fields[2]) < cap * 1024**2:
                 desired[str(path)] = " ".join(fields[:2] + [str(cap * 1024**2)])
-    if len(cpus) > 1 and profile == "throughput":
-        for path in queues():
-            desired[str(path)] = mask(cpus)
     restore(state, desired)
     for key, value in desired.items():
         try:
@@ -300,6 +379,7 @@ def main(args):
             state = {}
         if args == ["restore"]:
             restore(state)
+            hardware("balanced",[],0,0,True)
             PROFILE.unlink(missing_ok=True)
             STATE.unlink(missing_ok=True)
             return

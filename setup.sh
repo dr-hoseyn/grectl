@@ -73,7 +73,7 @@ if [[ $role == remove ]]; then
   fi
  fi
  if cmp -s "$record" "$config"; then rm -f "$config"; else echo "Preserved modified $config"; fi
- rm -f "$record" /var/lib/grectl/gre1.health
+ rm -f "$record" /var/lib/grectl/gre1.health /var/lib/grectl/gre1.hours /var/lib/grectl/gre1.good
  exit 0
 fi
 setup_performance(){
@@ -220,6 +220,7 @@ if [[ ! -e $config ]]; then
 fi
 modprobe ip_gre || true
 if [[ $backup == *:* ]]; then modprobe ip6_gre || true; fi
+/usr/bin/grectl-admin preflight "$tmp/config"
 install -d -m 0700 /etc/grectl /var/lib/grectl
 systemctl daemon-reload
 if [[ $role == iran && $(sysctl -n net.ipv4.ip_forward) == 0 ]]; then

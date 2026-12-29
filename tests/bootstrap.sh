@@ -47,6 +47,9 @@ for f in pathlib.Path('/var/lib/grectl').glob('gre1*.json'):
     f.write_text(json.dumps(s))
 PY
  run_setup upgrade
+ printf '0\\n' | ip netns exec installtest grectl menu
+ ip netns exec installtest grectl doctor
+ if ip -n installtest -o link |grep -q grepf; then exit 1;fi
  grep -q '"rule_version": 2' /var/lib/grectl/gre1.json
  if ip netns exec installtest sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then
    test "$(ip netns exec installtest sysctl -n net.ipv4.tcp_congestion_control)" = bbr
