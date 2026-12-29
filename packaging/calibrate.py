@@ -4,6 +4,8 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import socket
 import struct
 import sys
@@ -169,35 +171,78 @@ def measure(paths):
     return rates
 
 
+def ready(health, now):
+    return (health.get("state") == "healthy"
+            and 0 <= now - health.get("checked", 0) <= 30
+            and not health.get("service", {}).get("paused", False)
+            and (health.get("profile", {}).get("conntrack_pct") or 0) < 90)
+
+
+def fresh_survey(out, paths, health, now):
+    try:
+        prior = json.loads(out.read_text())
+        age = now - prior["time"]
+        if len(paths) != len(prior["paths"]):
+            return False
+        for p, r in zip(paths, prior["paths"]):
+            if any(ipaddress.ip_address(p[k]) != ipaddress.ip_address(r[k])
+                   for k in ("local", "remote", "inner", "peer")):
+                return False
+        distress = any(health.get("adaptive", {}).get("congested", [])) or health.get("warnings")
+        return 0 <= age < (1800 if distress else 21600)
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
 def main(config, root, manual=False):
-    c = tomllib.loads(config.read_text())
-    paths = [c] + ([c["backup"]] if c.get("backup") else []) + c.get("backups", [])
-    out = root / (c["name"] + ".capacity")
+    raw = config.read_text()
+    c = tomllib.loads(raw)
     if c.get("service_checks") is False or config.with_suffix(".no-calibration").exists():
         return
-    if not c.get("forward"):
-        respond(paths)
-        return
+    name = c["name"]
+    if not re.fullmatch(r"gre[A-Za-z0-9_]{1,12}", name) or name == "gre0":
+        raise ValueError("Invalid tunnel name")
+    paths = [c] + ([c["backup"]] if c.get("backup") else []) + c.get("backups", [])
+    if len(paths) > 9:
+        raise ValueError("Too many paths")
+    for p in paths:
+        for field in ("local", "remote", "inner", "peer"):
+            addr = ipaddress.ip_address(p[field])
+            if not isinstance(p[field], str) or addr.is_unspecified or addr.is_multicast or addr.is_loopback:
+                raise ValueError("Invalid path address")
+    out = root / (name + ".capacity")
     if not manual:
+        if name != "gre1":
+            return
         health = json.loads(out.with_suffix(".health").read_text())
-        if health.get("state") != "healthy" or time.time() - health["checked"] > 30:
+        if not ready(health, time.time()):
             return
-        if out.exists():
-            age = time.time() - out.stat().st_mtime
-            distress = any(health.get("adaptive", {}).get("congested", [])) or health.get("warnings")
-            if 0 <= age < (1800 if distress else 21600):
+        if c.get("forward"):
+            if fresh_survey(out, paths, health, time.time()):
                 return
-        last = out.with_suffix(".attempt")
-        if last.exists() and 0 <= time.time()-last.stat().st_mtime < 300:
+            last = out.with_suffix(".attempt")
+            if last.exists() and 0 <= time.time() - last.stat().st_mtime < 300:
+                return
+            last.touch()
+            time.sleep(3)
+        subprocess.run(["/usr/bin/grectl", "-c", str(config), "config", "validate"],
+                       stdout=subprocess.DEVNULL, check=True, timeout=4)
+        if config.read_text() != raw:
             return
-        last.touch()
-        time.sleep(3)
+    if not c.get("forward"):
+        try:
+            respond(paths)
+        except socket.timeout:
+            if manual:
+                raise
+        return
     rows = measure(paths)
-    if any("gre" in r for r in rows):
+    if any("gre" in r for r in rows) and config.read_text() == raw:
         tmp = out.with_suffix(".capacity.tmp")
         tmp.write_text(json.dumps(dict(time=int(time.time()), paths=rows)))
         tmp.replace(out)
-    print(json.dumps(rows))
+    if manual:
+        print(json.dumps(rows))
 
 
 if __name__ == "__main__":
@@ -207,7 +252,7 @@ if __name__ == "__main__":
             main(Path(sys.argv[1]), Path(sys.argv[2]), True)
         else:
             main(Path("/etc/grectl/gre1.toml"), Path("/var/lib/grectl"))
-    except OSError as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print("Calibration unavailable:", exc, file=sys.stderr)
         if len(sys.argv) == 3:
             sys.exit(1)

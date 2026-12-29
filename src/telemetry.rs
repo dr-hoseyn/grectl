@@ -254,6 +254,12 @@ fn socket_counts() -> [Option<usize>; 2] {
         Some(n)
     })
 }
+fn show<T: std::fmt::Display>(v: Option<T>) -> String {
+    v.map_or_else(|| "-".into(), |x| x.to_string())
+}
+fn pair(v: Option<[f64; 2]>) -> String {
+    v.map_or_else(|| "-".into(), |[rx, tx]| format!("{rx:.2}/{tx:.2}"))
+}
 pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
     let mut prev: Vec<Option<[u64; 4]>> = vec![None; c.paths().len()];
     let mut last = Instant::now();
@@ -275,29 +281,49 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             h.cadence_seconds
         );
         println!(
-            "New flow targets (%) {:?}    Conntrack {:?}    TCP {}",
-            h.adaptive.weights, h.profile.conntrack, h.adaptive.cc
+            "New flow targets (%) {:?}    TCP {}",
+            h.adaptive.weights, h.adaptive.cc
         );
         println!(
             "Core load (%) {:.0?}    Kernel deltas {:?}",
             h.adaptive.cores, h.adaptive.kernel
         );
         for (i, w) in h.adaptive.windows.iter().enumerate() {
-            println!("Path {i} loss 10s/60s/15m  {:.1}/{:.1}/{:.1}%  UDP echo loss {:?}  congestion {:?}",w[0].loss,w[1].loss,w[2].loss,h.adaptive.udp.get(i).filter(|v|v.samples>0).map(|v|v.loss),h.adaptive.congested.get(i));
+            println!(
+                "Path {i} loss 10s/60s/15m  {:.1}/{:.1}/{:.1}%  UDP echo loss {}  congestion {}",
+                w[0].loss,
+                w[1].loss,
+                w[2].loss,
+                show(
+                    h.adaptive
+                        .udp
+                        .get(i)
+                        .filter(|v| v.samples > 0)
+                        .map(|v| format!("{:.1}%", v.loss))
+                ),
+                show(h.adaptive.congested.get(i))
+            );
         }
         if first || sampled.elapsed().as_secs() >= 15 {
             sockets = socket_counts();
             sampled = Instant::now();
         }
         println!(
-            "Host TCP established / UDP sockets {:?}   Capacity samples Mb/s [down,up] age {:?}s",
-            sockets,
-            (h.adaptive.survey.time > 0).then(|| now().saturating_sub(h.adaptive.survey.time))
+            "Host TCP established {}   UDP sockets {}   Short probes Mb/s down/up   age {}",
+            show(sockets[0]),
+            show(sockets[1]),
+            show(
+                (h.adaptive.survey.time > 0)
+                    .then(|| format!("{}s", now().saturating_sub(h.adaptive.survey.time)))
+            )
         );
         for (i, p) in h.adaptive.survey.paths.iter().enumerate() {
             println!(
-                "Path {i} direct {:.2?}  GRE {:.2?}  BBR {:.2?}  CUBIC {:.2?}",
-                p.direct, p.gre, p.bbr, p.cubic
+                "Path {i} direct {}  GRE {}  BBR {}  CUBIC {}",
+                pair(p.direct),
+                pair(p.gre),
+                pair(p.bbr),
+                pair(p.cubic)
             );
         }
         if let Ok(data) = fs::read(crate::root().join("queues.state")) {
@@ -345,7 +371,7 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 q.jitter_ms,
                 q.loss_pct,
                 h.mtu.get(i).copied().flatten().unwrap_or_default(),
-                v[2] + v[3]
+                v[2].saturating_add(v[3])
             );
             prev[i] = Some(v)
         }
@@ -354,20 +380,38 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             h.switches, h.switch_reason, h.recoveries
         );
         println!(
-            "TCP {:?} reachable {:?}   UDP replies {:?}  per path {:?}",
-            h.service.port, h.service.ok, h.service.udp_reply_packets, h.adaptive.udp_replies
+            "TCP {} reachable {}   UDP replies {}  per path {:?}",
+            show(h.service.port),
+            show(h.service.ok),
+            show(h.service.udp_reply_packets),
+            h.adaptive.udp_replies
         );
         println!(
-            "Conntrack {:?}/{:?}   host CPU {:.1?}%   daemon RSS {:?} KiB",
-            h.profile.conntrack, h.profile.conntrack_limit, h.profile.cpu_pct, h.profile.rss_kib
+            "Conntrack {}/{}   host CPU {}   daemon RSS {} KiB",
+            show(h.profile.conntrack),
+            show(h.profile.conntrack_limit),
+            show(h.profile.cpu_pct.map(|v| format!("{v:.1}%"))),
+            show(h.profile.rss_kib)
         );
         println!(
             "Cycle {:.1} ms   last audit {:.1} ms   alerts {:?}",
             h.profile.cycle_ms, h.profile.audit_ms, h.profile.alerts
         );
         println!(
-            "Warnings {:?}   TCP paths {:?}   hourly RTT {:?}   errors {:?}",
-            h.warnings, h.service_paths, h.hourly_ms, h.path_errors
+            "Warnings {:?}   TCP paths {}   hourly RTT {}   errors {:?}",
+            h.warnings,
+            h.service_paths
+                .iter()
+                .copied()
+                .map(show)
+                .collect::<Vec<_>>()
+                .join("/"),
+            h.hourly_ms
+                .iter()
+                .map(|r| show(r.map(|x| format!("{x:.1}"))))
+                .collect::<Vec<_>>()
+                .join("/"),
+            h.path_errors.iter().flatten().collect::<Vec<_>>()
         );
         for err in [&h.error, &h.backup_error].into_iter().flatten() {
             println!("{err:?}")
