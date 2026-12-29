@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Host TCP defaults and optional single-queue GRE receive steering."""
+
 import fcntl
 import json
 import os
@@ -34,7 +35,7 @@ def mask(cpus):
     bits = sum(1 << cpu for cpu in set(cpus))
     s = f"{bits:x}"
     s = s.zfill((len(s) + 7) // 8 * 8)
-    return ",".join(s[n:n+8] for n in range(0, len(s), 8))
+    return ",".join(s[n : n + 8] for n in range(0, len(s), 8))
 
 
 def normalized(path, value):
@@ -100,7 +101,7 @@ def limits(profile, capacity, ram_mb):
 
 
 def queues():
-    for name in ("gre1", "gre1_b", *(f"gre1_{i}" for i in range(2,9))):
+    for name in ("gre1", "gre1_b", *(f"gre1_{i}" for i in range(2, 9))):
         device = DEV / name
         try:
             if read(device / "ifalias") != "grectl:" + name:
@@ -113,82 +114,109 @@ def queues():
 
 
 def pressure(prev, current, seconds):
-    if seconds <= 0 or seconds > 900 or any(a>b for a,b in zip(prev,current)):
+    if seconds <= 0 or seconds > 900 or any(a > b for a, b in zip(prev, current)):
         return False
-    packets, drops, tx_drops = (b-a for a,b in zip(prev,current))
-    return packets/seconds >= 20000 or drops+tx_drops >= 10
+    packets, drops, tx_drops = (b - a for a, b in zip(prev, current))
+    return packets / seconds >= 20000 or drops + tx_drops >= 10
 
 
 def features(name):
-    result=subprocess.run(["ethtool","-k",name],text=True,capture_output=True,timeout=4)
-    return {key:m[1] for key,field in (("gro","generic-receive-offload"),("gso","generic-segmentation-offload"))
-            if (m:=re.search("^"+field+r": (on|off)$",result.stdout,re.M))}
+    result = subprocess.run(["ethtool", "-k", name], text=True, capture_output=True, timeout=4)
+    return {
+        key: m[1]
+        for key, field in (
+            ("gro", "generic-receive-offload"),
+            ("gso", "generic-segmentation-offload"),
+        )
+        if (m := re.search("^" + field + r": (on|off)$", result.stdout, re.M))
+    }
 
 
-def hardware(profile,cpus,capacity,ram,restoring=False):
+def hardware(profile, cpus, capacity, ram, restoring=False):
     # Restrict adjustments to grectl single-queue GRE devices. Never change WAN NIC flags.
-    path=ROOT/"queues.state"
-    data=json.loads(path.read_text()) if path.exists() else {}
-    active={}
-    now=time.monotonic()
+    path = ROOT / "queues.state"
+    data = json.loads(path.read_text()) if path.exists() else {}
+    active = {}
+    now = time.monotonic()
+    boot = read(Path("/proc/sys/kernel/random/boot_id"))
     for queue in queues():
-        dev=queue.parents[2]
+        dev = queue.parents[2]
         try:
-            name=dev.name
-            idx=index(queue)
-            counters=[int(read(dev/"statistics"/k)) for k in ("rx_packets","rx_dropped","tx_dropped")]
-            rec=data.get(name,{})
-            if rec.get("index")!=idx:
-                rec={"index":idx,"owned":{},"manual":[]}
-            active[name]=rec
-            busy=pressure(rec.get("counts",counters),counters,now-rec.get("at",now))
-            rec.update(counts=counters,at=now)
-            rec["quiet"]=0 if busy else rec.get("quiet",0)+1
-            high=profile=="throughput" or (profile=="auto" and rec["quiet"]<2 and (busy or rec.get("busy",False)))
-            rec["busy"]=high
-            vals=features(name)
-            vals["txqueuelen"]=read(dev/"tx_queue_len")
-            desired={}
-            if high and ram>=2048 and capacity>=2 and not restoring:
-                desired={"gro":"on","gso":"on"}
-                if len(cpus)>1:
-                    desired["rps"]=mask(cpus)
-                if vals["txqueuelen"]=="1000" or "txqueuelen" in rec["owned"]:
-                    desired["txqueuelen"]="2048" if capacity>=4 else "1500"
-            vals["rps"]=normalized(queue,read(queue))
-            print(name,"pressure",busy,"features",vals)
-            for k,value in vals.items():
-                owned=rec["owned"].get(k)
-                if owned and value!=owned[1]:
+            name = dev.name
+            idx = index(queue)
+            counters = [
+                int(read(dev / "statistics" / k))
+                for k in ("rx_packets", "rx_dropped", "tx_dropped")
+            ]
+            rec = data.get(name, {})
+            if rec.get("index") != idx or rec.get("boot") != boot:
+                rec = {"index": idx, "owned": {}, "manual": [], "boot": boot}
+            active[name] = rec
+            busy = pressure(rec.get("counts", counters), counters, now - rec.get("at", now))
+            rec.update(counts=counters, at=now)
+            rec["quiet"] = 0 if busy else rec.get("quiet", 0) + 1
+            high = profile == "throughput" or (
+                profile == "auto" and rec["quiet"] < 2 and (busy or rec.get("busy", False))
+            )
+            rec["busy"] = high
+            vals = features(name)
+            vals["txqueuelen"] = read(dev / "tx_queue_len")
+            desired = {}
+            if high and ram >= 2048 and capacity >= 2 and not restoring:
+                desired = {"gro": "on", "gso": "on"}
+                if len(cpus) > 1:
+                    desired["rps"] = mask(cpus)
+                if vals["txqueuelen"] == "1000" or "txqueuelen" in rec["owned"]:
+                    desired["txqueuelen"] = "2048" if capacity >= 4 else "1500"
+            vals["rps"] = normalized(queue, read(queue))
+            print(name, "pressure", busy, "features", vals)
+            for k, value in vals.items():
+                owned = rec["owned"].get(k)
+                if owned and value != owned[1]:
                     rec["manual"].append(k)
                     del rec["owned"][k]
                     continue
                 if k in rec["manual"] or (k not in desired and not owned):
                     continue
-                if k=="rps" and not owned and value!="0x0":
+                if k == "rps" and not owned and value != "0x0":
                     continue
-                target=desired.get(k) if k in desired else owned[0]
-                if k=="rps":
-                    target=normalized(queue,target)
-                if target==value:continue
-                if index(queue)!=idx or read(dev/"ifalias")!="grectl:"+name:break
-                if k=="rps":
-                    queue.write_text(mask([i for i in range(int(target,16).bit_length()) if int(target,16)&(1<<i)])+"\n" if target!="0x0" else "0\n")
-                elif k=="txqueuelen":
-                    subprocess.run(["ip","link","set","dev",name,k,target],check=True,timeout=4)
+                target = desired.get(k) if k in desired else owned[0]
+                if k == "rps":
+                    target = normalized(queue, target)
+                if target == value:
+                    continue
+                if index(queue) != idx or read(dev / "ifalias") != "grectl:" + name:
+                    break
+                if k == "rps":
+                    queue.write_text(
+                        mask(
+                            [
+                                i
+                                for i in range(int(target, 16).bit_length())
+                                if int(target, 16) & (1 << i)
+                            ]
+                        )
+                        + "\n"
+                        if target != "0x0"
+                        else "0\n"
+                    )
+                elif k == "txqueuelen":
+                    subprocess.run(
+                        ["ip", "link", "set", "dev", name, k, target], check=True, timeout=4
+                    )
                 else:
-                    subprocess.run(["ethtool","-K",name,k,target],check=True,timeout=4)
+                    subprocess.run(["ethtool", "-K", name, k, target], check=True, timeout=4)
                 if k in desired:
-                    rec["owned"][k]=[owned[0] if owned else value,target]
+                    rec["owned"][k] = [owned[0] if owned else value, target]
                 else:
                     del rec["owned"][k]
-                save(path,{**data,**active})
-        except (OSError,ValueError,subprocess.SubprocessError) as exc:
-            print("Queue tuning skipped",exc,file=sys.stderr)
-    save(path,active)
+                save(path, {**data, **active})
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print("Queue tuning skipped", exc, file=sys.stderr)
+    save(path, active)
     if restoring and not any(r["owned"] for r in active.values()):
         path.unlink(missing_ok=True)
-    return any(r.get('busy') for r in active.values())
+    return any(r.get("busy") for r in active.values())
 
 
 def update(state, key, target):
@@ -196,8 +224,11 @@ def update(state, key, target):
     current = read(path)
     old = state.get(key)
     if old and normalized(path, current) != normalized(path, old["set"]):
-        if not (path.name == "rps_cpus" and normalized(path, current) == "0x0"
-                and old.get("index") != index(path)):
+        if not (
+            path.name == "rps_cpus"
+            and normalized(path, current) == "0x0"
+            and old.get("index") != index(path)
+        ):
             print("Preserving external change:", key)
             return
         old = None
@@ -206,8 +237,11 @@ def update(state, key, target):
     if not old and path.name == "rps_cpus" and normalized(path, current) != "0x0":
         print("Preserving existing RPS:", key)
         return
-    state[key] = {"initial": old["initial"] if old else current, "set": target,
-                  "index": index(path)}
+    state[key] = {
+        "initial": old["initial"] if old else current,
+        "set": target,
+        "index": index(path),
+    }
     save(STATE, state)
     try:
         path.write_text(target + "\n")
@@ -271,22 +305,33 @@ def install_bbr():
     release = os.uname().release
     if not re.fullmatch(r"[a-z0-9][a-z0-9.+-]*", release):
         return False
-    if subprocess.run(["modinfo", "-k", release, "tcp_bbr"], stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode == 0:
-        print("Module exists but kernel refused loading. Check privileges and kernel logs.", file=sys.stderr)
+    if (
+        subprocess.run(
+            ["modinfo", "-k", release, "tcp_bbr"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+        == 0
+    ):
+        print(
+            "Module exists but kernel refused loading. Check privileges and kernel logs.",
+            file=sys.stderr,
+        )
         return False
     if subprocess.run(["systemd-detect-virt", "--quiet", "--container"]).returncode == 0:
         print("Container kernel modules must be installed by the host.", file=sys.stderr)
         return False
     for prefix in ("linux-modules-extra-", "linux-modules-", "linux-image-"):
         package = prefix + release
-        version = subprocess.run(["dpkg-query", "-W", "-f=${Version}", package],
-                                 capture_output=True, text=True)
+        version = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Version}", package], capture_output=True, text=True
+        )
         if prefix == "linux-image-" and version.returncode:
             continue
         spec = package + ("=" + version.stdout.strip() if not version.returncode else "")
-        if subprocess.run(["apt-cache", "show", spec], stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode:
+        if subprocess.run(
+            ["apt-cache", "show", spec], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ).returncode:
             continue
         print("Checking module package", spec, flush=True)
         with tempfile.TemporaryDirectory() as folder:
@@ -295,13 +340,28 @@ def install_bbr():
             files = list(Path(folder).glob("*.deb"))
             if len(files) != 1:
                 continue
-            listing = subprocess.run(["dpkg-deb", "--contents", str(files[0])],
-                                     capture_output=True, text=True)
-            pattern = r"\./(?:usr/)?lib/modules/" + re.escape(release) + r"/kernel/net/ipv4/tcp_bbr\.ko(?:\.(?:xz|zst|gz))?$"
+            listing = subprocess.run(
+                ["dpkg-deb", "--contents", str(files[0])], capture_output=True, text=True
+            )
+            pattern = (
+                r"\./(?:usr/)?lib/modules/"
+                + re.escape(release)
+                + r"/kernel/net/ipv4/tcp_bbr\.ko(?:\.(?:xz|zst|gz))?$"
+            )
             if listing.returncode or not re.search(pattern, listing.stdout, re.M):
                 continue
-            if subprocess.run(["apt-get", "install", "--no-remove", "--no-install-recommends",
-                               "--reinstall", "-y", str(files[0])], stdin=subprocess.DEVNULL).returncode:
+            if subprocess.run(
+                [
+                    "apt-get",
+                    "install",
+                    "--no-remove",
+                    "--no-install-recommends",
+                    "--reinstall",
+                    "-y",
+                    str(files[0]),
+                ],
+                stdin=subprocess.DEVNULL,
+            ).returncode:
                 continue
             subprocess.run(["depmod", "-a", release], check=False)
             return load_bbr()
@@ -331,7 +391,21 @@ def conntrack_target(state, ram, base=Path("/proc/sys/net/netfilter")):
 def apply(profile, bbr, state, refresh=False):
     cpus, capacity, ram = resources()
     cap = limits(profile, capacity, ram)
-    print("profile", profile, "logical CPUs", len(cpus), "CPU budget", capacity, "RAM MiB", ram, "buffer target MiB", cap or "unchanged")
+    busy = hardware(profile, cpus, capacity, ram)
+    if busy and profile == "auto" and cap and ram >= 4096 and capacity >= 4:
+        cap = max(cap, min(cap + 8, ram // 256, 40))
+    print(
+        "profile",
+        profile,
+        "logical CPUs",
+        len(cpus),
+        "CPU budget",
+        capacity,
+        "RAM MiB",
+        ram,
+        "buffer target MiB",
+        cap or "unchanged",
+    )
     desired = conntrack_target(state, ram) if profile == "auto" else {}
     if refresh:
         if str(CC) in state:
@@ -341,9 +415,6 @@ def apply(profile, bbr, state, refresh=False):
             desired[str(CC)] = "bbr"
         else:
             print("WARNING: BBR unavailable. Keeping current TCP default.", file=sys.stderr)
-    busy=hardware(profile,cpus,capacity,ram)
-    if busy and profile=="auto" and cap and ram>=4096 and capacity>=4:
-        cap=min(cap+8,ram//256,40)
     if cap:
         for name in ("tcp_rmem", "tcp_wmem"):
             path = NET / name
@@ -379,13 +450,16 @@ def main(args):
             state = {}
         if args == ["restore"]:
             restore(state)
-            hardware("balanced",[],0,0,True)
+            hardware("balanced", [], 0, 0, True)
             PROFILE.unlink(missing_ok=True)
             STATE.unlink(missing_ok=True)
             return
         if args == ["install-bbr"]:
             if not install_bbr():
-                print("WARNING: no usable BBR for the running kernel. Check host kernel support.",file=sys.stderr)
+                print(
+                    "WARNING: no usable BBR for the running kernel. Check host kernel support.",
+                    file=sys.stderr,
+                )
             return
         refresh = args == ["refresh"]
         if refresh:
@@ -400,7 +474,11 @@ def main(args):
                 if (DEV / "gre1").exists():
                     break
                 time.sleep(0.5)
-        if len(args) != 2 or args[0] not in ("auto", "balanced", "throughput") or args[1] not in ("on", "off"):
+        if (
+            len(args) != 2
+            or args[0] not in ("auto", "balanced", "throughput")
+            or args[1] not in ("on", "off")
+        ):
             raise SystemExit("Usage: grectl-tune auto|balanced|throughput on|off OR status|restore")
         apply(args[0], args[1] == "on", state, refresh)
         for entry in state.values():

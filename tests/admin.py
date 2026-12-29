@@ -1,47 +1,80 @@
 """Exercise change transactions without touching system services."""
-import sys, tempfile, importlib.util, unittest, json
+
+import sys
+import tempfile
+import importlib.util
+import unittest
 from pathlib import Path
-from unittest.mock import patch,Mock
-if sys.platform=="win32":
-    sys.modules["fcntl"]=Mock()
-spec=importlib.util.spec_from_file_location("adm","packaging/admin.py")
-adm=importlib.util.module_from_spec(spec)
+from unittest.mock import patch, Mock
+
+if sys.platform == "win32":
+    sys.modules["fcntl"] = Mock()
+spec = importlib.util.spec_from_file_location("adm", "packaging/admin.py")
+adm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adm)
+
+
 class Tests(unittest.TestCase):
     def setUp(self):
-        d=tempfile.TemporaryDirectory()
+        d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        adm.root=Path(d.name)
-        adm.cfg=adm.root/"gre1.toml"
-        adm.saved=adm.root/"gre1.good"
-        (adm.root/"gre1.setup").touch()
-        self.old=Path("examples/iran.toml").read_bytes()
-        self.new=self.old.replace(b"8443",b"8444")
+        adm.root = Path(d.name)
+        adm.cfg = adm.root / "gre1.toml"
+        adm.saved = adm.root / "gre1.good"
+        (adm.root / "gre1.setup").touch()
+        self.old = Path("examples/iran.toml").read_bytes()
+        self.new = self.old.replace(b"8443", b"8444")
         adm.cfg.write_bytes(self.old)
-        self.h={"checked":int(adm.time.time())+1,"state":"healthy","service":{"ok":True,"checked":int(adm.time.time())+1}}
-        for name,value in [("health",self.h),("matches",True),("call",None)]:
-            p=patch.object(adm,name,return_value=value)
+        self.h = {
+            "checked": int(adm.time.time()) + 1,
+            "state": "healthy",
+            "service": {"ok": True, "checked": int(adm.time.time()) + 1},
+        }
+        for name, value in [("health", self.h), ("matches", True), ("call", None)]:
+            p = patch.object(adm, name, return_value=value)
             p.start()
             self.addCleanup(p.stop)
-        t=patch.object(adm.time,"sleep")
+        t = patch.object(adm.time, "sleep")
         t.start()
         self.addCleanup(t.stop)
+
     def test_apply_and_backup(self):
-        adm.apply_candidate(self.old,self.new)
-        self.assertEqual(adm.cfg.read_bytes(),self.new)
-        self.assertEqual(adm.saved.read_bytes(),self.old)
+        adm.apply_candidate(self.old, self.new)
+        self.assertEqual(adm.cfg.read_bytes(), self.new)
+        self.assertEqual(adm.saved.read_bytes(), self.old)
+
     def test_service_rollback(self):
-        self.h["service"]["ok"]=False
-        with self.assertRaises(ValueError):adm.apply_candidate(self.old,self.new)
-        self.assertEqual(adm.cfg.read_bytes(),self.old)
-        adm.call.assert_called_with("systemctl","restart",adm.unit)
+        self.h["service"]["ok"] = False
+        with self.assertRaises(ValueError):
+            adm.apply_candidate(self.old, self.new)
+        self.assertEqual(adm.cfg.read_bytes(), self.old)
+        adm.call.assert_called_with("systemctl", "restart", adm.unit)
+
     def test_preserve_manual(self):
-        adm.cfg.write_bytes(self.old+b"\n")
-        with self.assertRaises(ValueError):adm.apply_candidate(self.old,self.new)
-        self.assertEqual(adm.cfg.read_bytes(),self.old+b"\n")
+        adm.cfg.write_bytes(self.old + b"\n")
+        with self.assertRaises(ValueError):
+            adm.apply_candidate(self.old, self.new)
+        self.assertEqual(adm.cfg.read_bytes(), self.old + b"\n")
+
     def test_render(self):
-        s=adm.tomllib.loads(self.old.decode())
-        s.update(backup={"local":"192.0.2.1","remote":"192.0.2.3","inner":"10.77.1.1","peer":"10.77.1.2"},backups=[{"local":"2001:db8::1","remote":"2001:db8::2","inner":"10.77.2.1","peer":"10.77.2.2"}])
-        self.assertEqual(adm.tomllib.loads(adm.get_json_config(s).decode()),s)
+        s = adm.tomllib.loads(self.old.decode())
+        s.update(
+            backup={
+                "local": "192.0.2.1",
+                "remote": "192.0.2.3",
+                "inner": "10.77.1.1",
+                "peer": "10.77.1.2",
+            },
+            backups=[
+                {
+                    "local": "2001:db8::1",
+                    "remote": "2001:db8::2",
+                    "inner": "10.77.2.1",
+                    "peer": "10.77.2.2",
+                }
+            ],
+        )
+        self.assertEqual(adm.tomllib.loads(adm.get_json_config(s).decode()), s)
+
 
 unittest.main()
