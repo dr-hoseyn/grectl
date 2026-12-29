@@ -1,0 +1,253 @@
+#!/usr/bin/python3 -I
+"""Host TCP defaults and optional single-queue GRE receive steering."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import tempfile
+import re
+
+ROOT = Path("/var/lib/grectl")
+STATE = ROOT / "performance.state"
+PROFILE = ROOT / "performance.profile"
+NET = Path("/proc/sys/net/ipv4")
+DEV = Path("/sys/class/net")
+CC = NET / "tcp_congestion_control"
+
+
+def read(path):
+    return " ".join(path.read_text().split())
+
+
+def save(path, data):
+    tmp = path.with_suffix(".new")
+    tmp.write_text(json.dumps(data) + "\n")
+    tmp.replace(path)
+
+
+def mask(cpus):
+    bits = sum(1 << cpu for cpu in set(cpus))
+    s = f"{bits:x}"
+    s = s.zfill((len(s) + 7) // 8 * 8)
+    return ",".join(s[n:n+8] for n in range(0, len(s), 8))
+
+
+def normalized(path, value):
+    if path.name == "rps_cpus":
+        return hex(int(value.replace(",", ""), 16))
+    return " ".join(value.split())
+
+
+def limits(profile, cpus, ram_mb):
+    fast = profile == "throughput" or (profile == "auto" and len(cpus) >= 8)
+    if not fast:
+        return 0
+    return 32 if ram_mb >= 8192 else 16 if ram_mb >= 4096 else 0
+
+
+def queues():
+    for name in ("gre1", "gre1_b"):
+        device = DEV / name
+        try:
+            if read(device / "ifalias") != "grectl:" + name:
+                continue
+            rx = list((device / "queues").glob("rx-*"))
+            if len(rx) == 1 and (rx[0] / "rps_cpus").exists():
+                yield rx[0] / "rps_cpus"
+        except OSError:
+            continue
+
+
+def update(state, key, target):
+    path = Path(key)
+    current = read(path)
+    old = state.get(key)
+    if old and normalized(path, current) != normalized(path, old["set"]):
+        if not (path.name == "rps_cpus" and normalized(path, current) == "0x0"
+                and old.get("index") != index(path)):
+            print("Preserving external change:", key)
+            return
+        old = None
+    if normalized(path, current) == normalized(path, target):
+        return
+    if not old and path.name == "rps_cpus" and normalized(path, current) != "0x0":
+        print("Preserving existing RPS:", key)
+        return
+    state[key] = {"initial": old["initial"] if old else current, "set": target,
+                  "index": index(path)}
+    save(STATE, state)
+    try:
+        path.write_text(target + "\n")
+        if normalized(path, read(path)) != normalized(path, target):
+            raise OSError("kernel did not accept requested value")
+    except OSError:
+        if old:
+            state[key] = old
+        else:
+            del state[key]
+        save(STATE, state)
+        raise
+    print(key, current, "->", read(path))
+
+
+def index(path):
+    if path.name == "rps_cpus":
+        return read(path.parents[2] / "ifindex")
+    return None
+
+
+def restore(state, keep=()):
+    failed = []
+    for key, entry in list(state.items()):
+        if key in keep:
+            continue
+        path = Path(key)
+        try:
+            if path.exists() and index(path) == entry.get("index"):
+                if normalized(path, read(path)) == normalized(path, entry["set"]):
+                    path.write_text(entry["initial"] + "\n")
+                    print("Restored", key, read(path))
+                else:
+                    print("Preserving external change:", key)
+            del state[key]
+        except OSError as exc:
+            failed.append(str(exc))
+    save(STATE, state)
+    if failed:
+        raise SystemExit("Restore incomplete: " + str(failed))
+
+
+def available():
+    return "bbr" in read(NET / "tcp_available_congestion_control").split()
+
+
+def load_bbr():
+    if available():
+        return True
+    try:
+        subprocess.run(["modprobe", "tcp_bbr"], timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(exc, file=sys.stderr)
+    return available()
+
+
+def install_bbr():
+    # No package operations during boot, status or restore.
+    if load_bbr():
+        return True
+    release = os.uname().release
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.+-]*", release):
+        return False
+    if subprocess.run(["modinfo", "-k", release, "tcp_bbr"], stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode == 0:
+        print("Module exists but kernel refused loading. Check privileges and kernel logs.", file=sys.stderr)
+        return False
+    if subprocess.run(["systemd-detect-virt", "--quiet", "--container"]).returncode == 0:
+        print("Container kernel modules must be installed by the host.", file=sys.stderr)
+        return False
+    for prefix in ("linux-modules-extra-", "linux-modules-", "linux-image-"):
+        package = prefix + release
+        version = subprocess.run(["dpkg-query", "-W", "-f=${Version}", package],
+                                 capture_output=True, text=True)
+        if prefix == "linux-image-" and version.returncode:
+            continue
+        spec = package + ("=" + version.stdout.strip() if not version.returncode else "")
+        if subprocess.run(["apt-cache", "show", spec], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode:
+            continue
+        print("Checking module package", spec, flush=True)
+        with tempfile.TemporaryDirectory() as folder:
+            if subprocess.run(["apt-get", "download", spec], cwd=folder).returncode:
+                continue
+            files = list(Path(folder).glob("*.deb"))
+            if len(files) != 1:
+                continue
+            listing = subprocess.run(["dpkg-deb", "--contents", str(files[0])],
+                                     capture_output=True, text=True)
+            pattern = r"\./(?:usr/)?lib/modules/" + re.escape(release) + r"/kernel/net/ipv4/tcp_bbr\.ko(?:\.(?:xz|zst|gz))?$"
+            if listing.returncode or not re.search(pattern, listing.stdout, re.M):
+                continue
+            if subprocess.run(["apt-get", "install", "--no-remove", "--no-install-recommends",
+                               "--reinstall", "-y", str(files[0])], stdin=subprocess.DEVNULL).returncode:
+                continue
+            subprocess.run(["depmod", "-a", release], check=False)
+            return load_bbr()
+    return False
+
+
+def apply(profile, bbr, state):
+    cpus = sorted(os.sched_getaffinity(0))
+    ram = int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0]) // 1024
+    cap = limits(profile, cpus, ram)
+    print("profile", profile, "available CPUs", len(cpus), "RAM MiB", ram)
+    desired = {}
+    if bbr:
+        if load_bbr():
+            desired[str(CC)] = "bbr"
+        else:
+            print("WARNING: BBR unavailable. Keeping current TCP default.", file=sys.stderr)
+    if cap:
+        for name in ("tcp_rmem", "tcp_wmem"):
+            path = NET / name
+            original = state.get(str(path), {}).get("initial") or read(path)
+            fields = original.split()
+            if int(fields[2]) < cap * 1024**2:
+                desired[str(path)] = " ".join(fields[:2] + [str(cap * 1024**2)])
+    if len(cpus) > 1 and (profile == "throughput" or (profile == "auto" and len(cpus) >= 8)):
+        for path in queues():
+            desired[str(path)] = mask(cpus)
+    restore(state, desired)
+    for key, value in desired.items():
+        try:
+            update(state, key, value)
+        except OSError as exc:
+            print("WARNING: skipped", key, exc, file=sys.stderr)
+    print("Active TCP default:", read(CC))
+
+
+def main(args):
+    os.umask(0o077)
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    with (ROOT / "performance.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        if args == ["status"]:
+            print("TCP default:", read(CC))
+            print("Profile:", PROFILE.read_text().strip() if PROFILE.exists() else "disabled")
+            for path in (NET / "tcp_rmem", NET / "tcp_wmem", *queues()):
+                print(path, read(path))
+            return
+        if args == ["restore"]:
+            restore(state)
+            PROFILE.unlink(missing_ok=True)
+            STATE.unlink(missing_ok=True)
+            return
+        if args == ["install-bbr"]:
+            if not install_bbr():
+                print("WARNING: no usable BBR for the running kernel. Check host kernel support.",file=sys.stderr)
+            return
+        if args == ["boot"]:
+            if not PROFILE.exists():
+                return
+            args = json.loads(PROFILE.read_text())
+            for _ in range(10):
+                if (DEV / "gre1").exists():
+                    break
+                time.sleep(0.5)
+        if len(args) != 2 or args[0] not in ("auto", "balanced", "throughput") or args[1] not in ("on", "off"):
+            raise SystemExit("Usage: grectl-tune auto|balanced|throughput on|off OR status|restore")
+        boot = read(Path("/proc/sys/kernel/random/boot_id"))
+        if any(e.get("boot") != boot for e in state.values()):
+            state = {}
+        apply(args[0], args[1] == "on", state)
+        for entry in state.values():
+            entry["boot"] = boot
+        save(STATE, state)
+        save(PROFILE, args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

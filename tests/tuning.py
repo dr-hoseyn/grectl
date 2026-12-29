@@ -1,0 +1,72 @@
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
+
+spec = importlib.util.spec_from_file_location("tune", "packaging/tune.py")
+t = importlib.util.module_from_spec(spec)
+sys.modules["fcntl"] = __import__("unittest.mock", fromlist=["Mock"]).Mock() if sys.platform=="win32" else __import__("fcntl")
+spec.loader.exec_module(t)
+
+
+class Tests(unittest.TestCase):
+    def test_auto(self):
+        self.assertEqual(t.limits("auto",range(8),8192),32)
+        self.assertEqual(t.limits("auto",range(8),4096),16)
+        self.assertEqual(t.limits("auto",range(8),2048),0)
+        self.assertEqual(t.limits("auto",range(4),8192),0)
+        self.assertEqual(t.limits("balanced",range(16),8192),0)
+        self.assertEqual(t.mask(range(8)), "000000ff")
+        self.assertEqual(t.mask([0,33]), "00000002,00000001")
+
+    def test_restore_and_operator_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            t.STATE = Path(d)/"state"
+            cc = Path(d)/"cc"
+            cc.write_text("cubic")
+            state = {}
+            t.update(state,str(cc),"bbr")
+            t.update(state,str(cc),"bbr")
+            t.restore(state)
+            self.assertEqual(t.read(cc),"cubic")
+            t.update(state,str(cc),"bbr")
+            cc.write_text("reno")
+            t.update(state,str(cc),"bbr")
+            t.restore(state)
+            self.assertEqual(t.read(cc),"reno")
+
+    def simulate(self, correct):
+        installed=[]
+        def run(argv,**kwargs):
+            cmd=argv[0]
+            rc=int(cmd in ("dpkg-query","modinfo","systemd-detect-virt"))
+            output=""
+            if argv[:2]==["apt-get","download"]:
+                (Path(kwargs["cwd"])/"test.deb").touch()
+            if cmd=="dpkg-deb":
+                output="./usr/lib/modules/"+("6.8-test" if correct else "6.7-old")+"/kernel/net/ipv4/tcp_bbr.ko.zst"
+            if argv[:2]==["apt-get","install"]:
+                installed.append(argv)
+            return SimpleNamespace(returncode=rc,stdout=output)
+        with patch.object(t,"load_bbr",side_effect=[False,True]), patch.object(t.os,"uname",create=True,return_value=SimpleNamespace(release="6.8-test")), patch.object(t.subprocess,"run",side_effect=run):
+            self.assertEqual(t.install_bbr(),correct)
+            self.assertEqual(len(installed),int(correct))
+            if correct:
+                self.assertIn("--no-remove",installed[0])
+
+    def test_missing_module(self):
+        self.simulate(True)
+
+    def test_wrong_kernel(self):
+        self.simulate(False)
+
+    def test_existing_bbr(self):
+        with patch.object(t,"load_bbr",return_value=True), patch.object(t.subprocess,"run") as run:
+            self.assertTrue(t.install_bbr())
+            run.assert_not_called()
+
+
+unittest.main()

@@ -18,6 +18,7 @@ manual_link "$b" 198.51.100.2 192.0.2.1 10.77.0.2 10.77.0.1
 ip -n "$a" route add 10.88.0.0/24 dev gre1 proto 242
 A plan | python3 -c 'import json,sys; print(json.load(sys.stdin)["nft_batch_for_new_table"])' | ip netns exec "$a" nft -f -
 ip netns exec "$b" iperf3 -s > "$tmp/iperf.log" &
+server_pid=$!
 sleep 1
 bench(){
  ip netns exec "$u" env ROUNDS="${ROUNDS:-1}" SECONDS_PER_TEST="${SECONDS_PER_TEST:-2}" bash tests/bench.sh "$1" 192.0.2.1 5201 "$PWD/bench-results"
@@ -32,6 +33,24 @@ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 left_pid=$!
 sleep 2
 bench managed
+echo "logical CPUs: $(nproc)"
+# Exercise performance settings in each namespace with separate restore records.
+for side in "$a" "$b"; do
+ mkdir -p "$tmp/$side"
+ sed "s|/var/lib/grectl|$tmp/$side|" packaging/tune.py > "$tmp/$side/tune.py"
+ ip netns exec "$side" python3 "$tmp/$side/tune.py" throughput on
+ ip netns exec "$side" python3 "$tmp/$side/tune.py" status
+done
+# New listeners inherit the updated default congestion control.
+kill "$server_pid"
+wait "$server_pid" || true
+sleep 1
+ip netns exec "$b" iperf3 -s > "$tmp/tuned-iperf.log" &
+sleep 1
+bench tuned
+for side in "$a" "$b"; do
+ ip netns exec "$side" python3 "$tmp/$side/tune.py" restore
+done
 ps -p "$left_pid,$right_pid" -o pid,etimes,rss,pcpu,comm | tee bench-results/processes.txt
 A metrics > bench-results/ingress.prom
 B metrics > bench-results/peer.prom

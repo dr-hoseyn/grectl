@@ -5,12 +5,15 @@ umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 role=${1:-}
 case "$role" in
- iran|foreign) shift;;
- *) echo 'Usage: setup.sh iran|foreign [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
+ iran|foreign|tune) shift;;
+ *) echo 'Usage: setup.sh iran|foreign|tune [--profile auto|balanced|throughput] [--no-bbr] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
 esac
+profile=auto bbr=on
 peer= local_ip= backup= backup_local= ports= ssh_port= print=0
 while (($#)); do
  case "$1" in
+ --profile) profile=$2;;
+ --no-bbr) bbr=off; shift; continue;;
  --print) print=1; shift; continue;;
  --peer) peer=$2;;
  --local) local_ip=$2;;
@@ -23,6 +26,8 @@ while (($#)); do
  shift 2
 done
 die(){ echo "$*" >&2; exit 1; }
+case "$profile" in auto|balanced|throughput) ;; *) die 'Invalid performance profile';; esac
+if [[ $role == tune && $print == 1 ]]; then die 'Use grectl-tune status to see active settings'; fi
 if (( ! print )); then
  [[ $EUID == 0 && -d /run/systemd/system ]] || die 'Run with sudo on a systemd server'
  [[ $(uname -m) == x86_64 ]] || die 'Prebuilt package requires Linux x86_64'
@@ -34,6 +39,45 @@ if (( ! print )); then
  flock -n 9 || die 'Another setup is running'
 fi
 ask(){ printf '%s' "$1" >/dev/tty; IFS= read -r "$2" </dev/tty; }
+base=https://github.com/dr-hoseyn/grectl/releases/download/v0.2.1
+fetch(){ curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$base/$1" -o "$tmp/$1"; }
+setup_performance(){
+ local helper=/usr/local/bin/grectl-tune svc=/etc/systemd/system/grectl-performance.service
+ fetch tune.py
+ (cd "$tmp" && echo 'e19c17aee3849c9ee3adccdca1fe1bb808adba90af9269ffaf1aad72a8891e19  tune.py' | sha256sum --strict -c -)
+ cat > "$tmp/performance.service" <<'PERF'
+[Unit]
+Description=grectl host TCP defaults and receive steering
+After=systemd-sysctl.service grectl@gre1.service
+PartOf=grectl@gre1.service
+ConditionPathExists=/var/lib/grectl/performance.profile
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/grectl-tune boot
+RemainAfterExit=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+PERF
+ if [[ -e $helper ]] && ! cmp -s "$tmp/tune.py" "$helper"; then die "Preserving existing $helper"; fi
+ if [[ -e $svc ]] && ! cmp -s "$tmp/performance.service" "$svc"; then die "Preserving existing $svc"; fi
+ install -m 0755 "$tmp/tune.py" "$helper"
+ install -m 0644 "$tmp/performance.service" "$svc"
+ systemctl daemon-reload
+ systemctl enable grectl-performance.service
+ if [[ $bbr == on ]]; then "$helper" install-bbr </dev/null; fi
+ "$helper" "$profile" "$bbr"
+ "$helper" status
+}
+if [[ $role == tune ]]; then
+ [[ -x /usr/local/bin/grectl && -f /etc/grectl/gre1.toml ]] || die 'Install grectl first'
+ tmp=$(mktemp -d)
+ trap 'rm -rf -- "$tmp"' EXIT
+ setup_performance
+ exit 0
+fi
 if [[ -z $peer ]]; then
  ask 'Other server primary IPv4: ' peer
  ask 'Other server backup IPv4 or IPv6 (Enter to skip): ' backup
@@ -133,8 +177,6 @@ fi
 if [[ -e $config ]]; then
  cmp -s "$config" "$tmp/config" || die "Existing $config differs. Preserving it. See README for migration."
 fi
-base=https://github.com/dr-hoseyn/grectl/releases/download/v0.2.0
-fetch(){ curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$base/$1" -o "$tmp/$1"; }
 fetch grectl-linux-x86_64
 fetch grectl-linux-x86_64.sha256
 (cd "$tmp" && sha256sum --strict -c grectl-linux-x86_64.sha256)
@@ -142,6 +184,7 @@ chmod 700 "$tmp/grectl-linux-x86_64"
 "$tmp/grectl-linux-x86_64" -c "$tmp/config" config validate
 if [[ -e $config ]] && systemctl is-active --quiet "$unit"; then
  echo "Identical configuration already running"
+ setup_performance
  /usr/local/bin/grectl status
  exit 0
 fi
@@ -208,4 +251,7 @@ systemctl enable --now "$unit"
 sleep 2
 systemctl is-active --quiet "$unit"
 /usr/local/bin/grectl status
+added_conf=0
+added_forward=0
+setup_performance
 echo "Installed. Check sudo grectl health on both hosts once both ends are running."
