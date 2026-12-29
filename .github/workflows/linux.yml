@@ -35,6 +35,7 @@ jobs:
           sudo sh packaging/uninstall.sh
           sudo modprobe ip6_gre || true
           sudo env GITHUB_ACTIONS=true bash tests/bootstrap.sh
+          sudo env GITHUB_ACTIONS=true bash tests/upgrade.sh
       - uses: actions/upload-artifact@v6
         with:
           name: grectl-debian-amd64
