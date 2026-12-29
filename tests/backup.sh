@@ -17,6 +17,11 @@ inner = "10.77.1.$i"
 peer = "10.77.1.$((3-i))"
 EOF
 done
+if [[ $1 == backup4 ]]; then
+ ip -n "$a" addr add 198.18.1.1/30 dev wan
+ ip -n "$b" addr add 198.18.1.2/30 dev wan
+ sed -i 's/2001:db8:99::/198.18.1./g' "$tmp/a.toml" "$tmp/b.toml"
+fi
 peer(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c "$tmp/b.toml" "$@"; }
 peer apply
 A apply

@@ -30,6 +30,8 @@ jobs:
           sudo systemd-analyze verify grectl@gre1.service
           sudo sh packaging/uninstall.sh
           sudo modprobe ip6_gre || true
+          sudo env GITHUB_ACTIONS=true bash tests/bootstrap.sh
+          sudo bash tests/netns.sh backup4
           sudo bash tests/netns.sh backup
           sudo bash tests/netns.sh
           sudo bash tests/netns.sh compare
