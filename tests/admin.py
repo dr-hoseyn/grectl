@@ -38,6 +38,24 @@ class Tests(unittest.TestCase):
         t.start()
         self.addCleanup(t.stop)
 
+    def test_connections(self):
+        config = {"inner":"10.77.0.2","peer":"10.77.0.1",
+                  "backup":{"inner":"10.77.1.2","peer":"10.77.1.1"}}
+        lines = [
+            "0 0 10.77.0.2:443 10.77.0.1:38000",
+            "    bbr wscale:7,7 rtt:40/2",
+            "ESTAB 0 4 10.77.0.2:443 10.77.1.1:38001 cubic rtt:50/2",
+            "0 0 192.0.2.1:22 10.77.0.1:38000",
+            "    reno rtt:30/1",
+            "0 0 10.77.0.2:443 203.0.113.1:38002",
+            "    bbr rtt:40/1",
+            "0 0 10.77.0.2:443 10.77.0.1:38003",
+            "    rtt:50/2",
+        ]
+        self.assertEqual(adm.connection_algorithms(config,lines),
+                         {0:{"bbr":1,"unidentified":1},1:{"cubic":1}})
+        self.assertEqual(adm.connection_algorithms(dict(config,forward=[{}]),lines),{})
+
     def test_update_rollback(self):
         old = adm.root / "old.deb"
         new = adm.root / "new.deb"

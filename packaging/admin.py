@@ -92,8 +92,68 @@ def preflight(path):
                 call("ip", "link", "del", dev)
 
 
+def connection_algorithms(config, lines):
+    """Count algorithms only for local, established service-side GRE sockets."""
+    from collections import Counter
+    if config.get("forward"):
+        return {}
+    paths = [config] + ([config["backup"]] if config.get("backup") else []) + config.get("backups", [])
+    peers = {path["peer"]:i for i,path in enumerate(paths)}
+    local = {path["inner"] for path in paths}
+    result = {i:Counter() for i in range(len(paths))}
+    pending = None
+    for line in lines:
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == "ESTAB":
+            fields = fields[1:]
+        if len(fields) >= 4 and fields[0].isdecimal() and fields[1].isdecimal():
+            src = fields[2].rsplit(":",1)[0].split("%")[0]
+            dst = fields[3].rsplit(":",1)[0].split("%")[0]
+            pending = peers.get(dst) if src in local else None
+            if pending is None:
+                continue
+            result[pending]["unidentified"] += 1
+            fields = fields[4:]
+        if pending is not None and fields:
+            if re.fullmatch(r"[a-zA-Z0-9_-]{1,16}",fields[0]) and fields[0] != "unidentified":
+                result[pending]["unidentified"] -= 1
+                result[pending][fields[0]] += 1
+            pending = None
+    return {i:dict(+stats) for i,stats in result.items()}
+
+
+def report_algorithms(config):
+    if config.get("forward"):
+        print("TCP sender algorithms are selected at the service and client. Run doctor on the service host.")
+        return
+    try:
+        # Filter in the kernel and consume output incrementally on busy systems.
+        peers = [config] + ([config["backup"]] if config.get("backup") else []) + config.get("backups", [])
+        addresses = " or ".join("dst " + p["peer"] for p in peers)
+        with subprocess.Popen(
+            ["timeout", "5", "ss", "-4", "-Htin", "state", "established", f"( {addresses} )"],
+            stdout=subprocess.PIPE, text=True, env={**os.environ,"LC_ALL":"C"}
+        ) as process:
+            counts = connection_algorithms(config, process.stdout)
+        if process.returncode:
+            print("Local TCP connection sample unavailable")
+            return
+        for index, counts_for_path in counts.items():
+            summary = ", ".join(f"{key}={value}" for key,value in sorted(counts_for_path.items()))
+            print(f"Path {index} local TCP senders: {summary or 'no established sockets'}")
+        default = Path("/proc/sys/net/ipv4/tcp_congestion_control").read_text().strip()
+        print("New local TCP default:", default)
+        if any(key not in (default, "unidentified") for row in counts.values() for key in row):
+            print("Some sockets use a different algorithm. Check listener startup time and application overrides.")
+    except OSError:
+        print("Local TCP connection sample unavailable")
+
+
 def doctor():
     call("grectl", "config", "validate")
+    report_algorithms(tomllib.loads(cfg.read_text()))
     call("grectl", "diagnose", check=False)
     h = health()
     for alert in h.get("warnings", []) + h.get("profile", {}).get("alerts", []):

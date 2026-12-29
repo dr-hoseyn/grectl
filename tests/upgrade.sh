@@ -94,6 +94,40 @@ assert stamp == cache.stat().st_mtime_ns
 PY
 wait "$listener"
 echo AUTO_CALIBRATION_PASS
+# Confirm that the installed diagnostic reads a live socket, even when
+# its listener selected a different algorithm from the host default.
+ip netns exec upgradetest timeout 30 python3 - "$tmp" <<'PY' &
+import socket, sys, time
+from pathlib import Path
+base = Path(sys.argv[1])
+with socket.socket() as listener:
+    listener.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b"reno")
+    listener.bind(("10.77.0.2", 47342))
+    listener.listen()
+    (base / "listen").touch()
+    with listener.accept()[0] as s:
+        (base / "connected").touch()
+        s.recv(1)
+PY
+sender=$!
+for _ in {1..50}; do [[ -f $tmp/listen ]] && break; sleep .1; done
+test -f "$tmp/listen"
+ip netns exec upgradepeer timeout 30 python3 - "$tmp" <<'PY' &
+import socket, sys,time
+from pathlib import Path
+with socket.create_connection(("10.77.0.2",47342),timeout=5) as s:
+    while not (Path(sys.argv[1]) / "done").exists():
+        time.sleep(0.1)
+    s.sendall(b"x")
+PY
+receiver=$!
+for _ in {1..50}; do [[ -f $tmp/connected ]] && break; sleep .1; done
+test -f "$tmp/connected"
+ip netns exec upgradetest grectl doctor > "$tmp/doctor"
+grep -E 'Path 0 local TCP senders: .*reno=1' "$tmp/doctor"
+touch "$tmp/done"
+wait "$sender" "$receiver"
+echo SOCKET_ALGORITHM_PASS
 ip netns exec upgradetest grectl-setup remove
 apt-get purge -y grectl
 rm -f "$drop/network.conf"
