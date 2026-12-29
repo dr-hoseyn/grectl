@@ -7,19 +7,21 @@ pub fn table(c: &Config) -> String {
 }
 // A single nft transaction. Only the dedicated table may be replaced.
 pub fn render(c: &Config, replace: bool) -> Result<String> {
-    render_path(c, replace, false)
+    render_path(c, replace, 0)
 }
-pub fn render_path(c: &Config, replace: bool, backup: bool) -> Result<String> {
+pub fn render_path(c: &Config, replace: bool, backup: usize) -> Result<String> {
     let t = table(c);
     let mut s = String::new();
     if replace {
         writeln!(s, "delete table ip {t}")?;
     }
     if c.forward.is_empty() {
-        if let Some(b) = c.secondary() {
+        if c.backup.is_some() {
             writeln!(s, "create table ip {t}")?;
             writeln!(s,"add chain ip {t} service {{ type nat hook prerouting priority dstnat - 1; policy accept; }}")?;
-            writeln!(s,"add rule ip {t} service iifname \"{}\" ip saddr {} ip daddr {} meta l4proto {{ tcp, udp }} dnat to {}",b.name,b.peer,b.inner,c.inner)?;
+            for b in c.alternates() {
+                writeln!(s,"add rule ip {t} service iifname \"{}\" ip saddr {} ip daddr {} meta l4proto {{ tcp, udp }} dnat to {}",b.name,b.peer,b.inner,c.inner)?;
+            }
         }
         return Ok(s);
     }
@@ -30,19 +32,17 @@ pub fn render_path(c: &Config, replace: bool, backup: bool) -> Result<String> {
         s,
         "add chain ip {t} guard {{ type filter hook forward priority - 1; policy accept; }}"
     )?;
-    let second = c.secondary();
+    let paths = c.paths();
     // Apply the kernel route MSS only to translated TCP handshakes.
-    for device in std::iter::once(c).chain(second.as_ref()) {
+    for device in &paths {
         for dir in ["iifname", "oifname"] {
             writeln!(s,"add rule ip {t} guard ct status dnat ct original ip daddr {} {dir} \"{}\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu counter",c.local,device.name)?;
         }
         writeln!(s,"add rule ip {t} guard iifname \"{}\" ct direction reply ct status dnat ct original ip daddr {} meta l4proto udp counter comment \"grectl-udp-reply\"",device.name,c.local)?;
     }
-    let path = if backup {
-        second.as_ref().unwrap_or(c)
-    } else {
-        c
-    };
+    let path = paths
+        .get(backup)
+        .ok_or_else(|| anyhow::anyhow!("unknown path"))?;
     let name = &path.name;
     let peer = path.peer;
     let local = c.local;

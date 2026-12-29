@@ -3,6 +3,7 @@ mod config;
 mod events;
 mod firewall;
 mod health;
+mod learning;
 mod mtu;
 mod network;
 mod quality;
@@ -26,7 +27,7 @@ use std::{
 const USAGE: &str = "grectl [-c FILE] [--json] COMMAND
   config validate | config backup | config reload | plan | apply | run
   tunnel create|up|down|delete|list|inspect
-  status | health | diagnose | metrics | dashboard [--once] | profile
+  status | health | diagnose | metrics | dashboard [--once] | profile | menu | doctor
   down/delete require --confirm and a stopped daemon
   default config /etc/grectl/gre1.toml";
 fn print_value(v: Value, machine: bool) {
@@ -58,83 +59,77 @@ fn lock(c: &Config) -> Result<fs::File> {
 }
 fn reconcile_pair(c: &Config, path: &Path) -> Result<bool> {
     let mut changed = reconcile(c, path)?;
-    if let Some(b) = c.secondary() {
+    for b in c.alternates() {
         changed |= reconcile(&b, &file(&b, "json"))?;
     }
     Ok(changed)
 }
 #[derive(Default)]
 struct PathMonitor {
-    windows: [quality::Window; 2],
+    windows: [quality::Window; 9],
     selector: quality::Selector,
-    discovery: [mtu::Discovery; 2],
+    discovery: [mtu::Discovery; 9],
     sampler: telemetry::Sampler,
+    history: learning::History,
 }
 impl PathMonitor {
     fn tick(&mut self, c: &Config, path: &Path, h: &mut Health) -> Result<()> {
+        let paths = c.paths();
         let threshold = c.failures.unwrap_or(3);
-        let backup = c.secondary();
-        let (primary, other) = thread::scope(|scope| {
-            let worker = backup
-                .as_ref()
-                .filter(|_| h.backup_error.is_none())
-                .map(|b| scope.spawn(move || probe(b, None).ok()));
-            (
-                probe(c, None).ok(),
-                worker.and_then(|w| w.join().ok().flatten()),
-            )
+        let results = thread::scope(|scope| {
+            let jobs = paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let skip = h.path_errors.get(i).is_some_and(Option::is_some);
+                    scope.spawn(move || if skip { None } else { probe(p, None).ok() })
+                })
+                .collect::<Vec<_>>();
+            jobs.into_iter()
+                .map(|w| w.join().ok().flatten())
+                .collect::<Vec<_>>()
         });
-        h.primary_rtt = primary;
-        h.backup_rtt = other;
-        h.quality[0] = self.windows[0].record(primary);
-        if backup.is_some() {
-            h.quality[1] = self.windows[1].record(other);
-            if !c.forward.is_empty() {
-                h.using_backup = state(path)?.context("missing state")?.using_backup;
-                if let Some(reason) = self.selector.decision(
-                    h.using_backup,
-                    [primary, other],
-                    &h.quality,
-                    threshold,
-                    now(),
-                ) {
-                    let next = !h.using_backup;
-                    switch(c, path, next)?;
-                    self.selector.switched(now());
-                    h.using_backup = next;
-                    h.last_switch = now();
-                    h.switches += 1;
-                    h.switch_reason = reason.into();
-                    event(
-                        "path_changed",
-                        &format!("{} {reason}", if next { "backup" } else { "primary" }),
-                    );
-                }
+        h.primary_rtt = results[0];
+        h.backup_rtt = results.get(1).copied().flatten();
+        h.quality = results
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| self.windows[i].record(r))
+            .collect();
+        let mut i = state(path)?.context("missing state")?.index();
+        ensure!(i < paths.len(), "invalid active index");
+        h.active = i;
+        h.using_backup = i > 0;
+        self.history.update(c, &paths, &results, h);
+        if paths.len() > 1 && !c.forward.is_empty() {
+            if let Some((next, reason)) = self.selector.choose(i, &results, h, threshold, now()) {
+                switch(c, path, next)?;
+                self.selector.switched(now());
+                h.active = next;
+                h.using_backup = next != 0;
+                h.last_switch = now();
+                h.switches += 1;
+                h.switch_reason = reason.into();
+                event(
+                    "path_changed",
+                    &format!("{} -> {} {reason}", paths[i].name, paths[next].name),
+                );
+                i = next;
+                h.service = Default::default();
+                h.service_paths.clear();
             }
         }
-        let i = usize::from(h.using_backup);
-        h.observe([primary, other][i], threshold);
+        h.observe(results[i], threshold);
         h.cadence_seconds = quality::cadence(
             c.interval.unwrap_or(4),
             &h.quality[i],
-            h.latency_ms.is_none(),
+            results[i].is_none() || !h.warnings.is_empty(),
         );
-        // Check at most one path per cycle, leaving manual MTU values untouched.
-        let slot = if backup.is_some() {
-            (h.attempts as usize - 1) % 2
-        } else {
-            0
-        };
-        let selected = if slot == 0 {
-            c
-        } else {
-            backup.as_ref().unwrap()
-        };
-        if let Err(e) = self.discovery[slot].check(
-            selected,
-            &file(selected, "json"),
-            [primary, other][slot].is_some(),
-        ) {
+        let slot = (h.attempts as usize - 1) % paths.len();
+        let selected = &paths[slot];
+        if let Err(e) =
+            self.discovery[slot].check(selected, &file(selected, "json"), results[slot].is_some())
+        {
             event("mtu_probe_error", &e.to_string())
         }
         self.sampler.capture(c, h);
@@ -207,19 +202,18 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             h.audits += 1;
             gate = cycle + Duration::from_secs(1);
             audit = cycle + Duration::from_secs(if h.netlink { 20 } else { 4 });
-            if let Some(b) = c.secondary() {
+            let mut errors = vec![None];
+            for b in c.alternates() {
                 let err = reconcile(&b, &file(&b, "json"))
                     .err()
-                    .map(|e| e.to_string());
-                if err != h.backup_error {
-                    if let Some(e) = &err {
-                        event("backup_error", e)
-                    } else {
-                        event("backup_restored", &b.name)
-                    }
+                    .map(|e| format!("{}: {e}", b.name));
+                if h.path_errors.get(errors.len()).and_then(Option::as_ref) != err.as_ref() {
+                    event("backup_state", err.as_deref().unwrap_or(&b.name));
                 }
-                h.backup_error = err;
+                errors.push(err);
             }
+            h.backup_error = errors.iter().flatten().next().cloned();
+            h.path_errors = errors;
             match reconcile(&c, path) {
                 Ok(changed) => {
                     h.error = None;
@@ -319,6 +313,16 @@ fn execute() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    if op == "menu" || op == "doctor" {
+        ensure!(
+            std::process::Command::new("/usr/bin/grectl-admin")
+                .arg(op)
+                .status()?
+                .success(),
+            "packaged administration command failed"
+        );
+        return Ok(());
+    }
     if op == "tunnel list" {
         print_value(
             json!(command::json(&["-j", "link", "show", "type", "gre"])?),
@@ -370,13 +374,17 @@ fn execute() -> Result<()> {
         "run" | "apply" | "tunnel create" | "tunnel up" | "tunnel down" | "tunnel delete" => {
             ensure!(cfg!(target_os = "linux"), "Linux required");
             let _guard = lock(&c)?;
-            let _backup_guard = c.secondary().as_ref().map(lock).transpose()?;
+            let _backup_guard = c
+                .alternates()
+                .iter()
+                .map(lock)
+                .collect::<Result<Vec<_>>>()?;
             match op.as_str() {
                 "run" => return daemon(c, &cfg, &path),
                 "tunnel down" | "tunnel delete" => {
                     ensure!(confirm, "requires --confirm");
                     delete(&c, &path)?;
-                    if let Some(b) = c.secondary() {
+                    for b in c.alternates() {
                         delete(&b, &file(&b, "json"))?;
                     }
                     json!({"removed":true,"configuration_preserved":true})
@@ -392,7 +400,7 @@ fn execute() -> Result<()> {
             json!({"network":info,"small_rtt_ms":small.as_ref().ok(),"large_rtt_ms":large.as_ref().ok(),"small_error":small.as_ref().err().map(ToString::to_string),"large_error":large.as_ref().err().map(ToString::to_string),"possible_mtu_issue":small.is_ok()&&large.is_err()})
         }
         "status" | "tunnel inspect" => {
-            json!({"network":inspect(&c).ok(),"backup":c.secondary().and_then(|b|inspect(&b).ok()),"managed":path.try_exists()?,"health":fs::read(file(&c,"health")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())})
+            json!({"network":inspect(&c).ok(),"backup":c.secondary().and_then(|b|inspect(&b).ok()),"paths":c.paths().iter().map(|p|inspect(p).ok()).collect::<Vec<_>>(),"managed":path.try_exists()?,"health":fs::read(file(&c,"health")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())})
         }
         "metrics" | "health" => {
             let h: Health =

@@ -90,7 +90,7 @@ impl Sampler {
         if p.cpu_pct.is_some_and(|x| x >= 90.) {
             p.alerts.push("host_cpu_busy".into())
         }
-        h.mtu = [mtu(c), c.secondary().as_ref().and_then(mtu)];
+        h.mtu = c.paths().iter().map(mtu).collect();
         if c.forward.is_empty() || h.checked.saturating_sub(h.service.checked) < 15 {
             return;
         }
@@ -99,6 +99,7 @@ impl Sampler {
         svc.checked = now();
         svc.udp_reply_packets = udp_replies(c);
         if svc.paused || h.latency_ms.is_none() || c.service_checks == Some(false) {
+            h.service_paths.clear();
             svc.ok = None;
             svc.connect_ms = None;
             return;
@@ -122,25 +123,34 @@ impl Sampler {
                 continue;
             }
             let port = m.dest + slot as u16;
-            let secondary = c.secondary();
-            let selected = if h.using_backup {
-                secondary.as_ref().unwrap_or(c)
-            } else {
-                c
-            };
-            if crate::network::check_peer(selected).is_err() {
-                svc.ok = None;
-                svc.port = None;
-                svc.connect_ms = None;
-                p.alerts.push("service_route_conflict".into());
-                return;
-            }
-            let addr = SocketAddr::new(selected.peer.into(), port);
-            let start = Instant::now();
-            let ok = TcpStream::connect_timeout(&addr, Duration::from_millis(650)).is_ok();
+            let paths = c.paths();
+            let tests = std::thread::scope(|scope| {
+                let jobs = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        let skip = h.path_errors.get(i).is_some_and(Option::is_some);
+                        scope.spawn(move || {
+                            if skip || crate::network::check_peer(path).is_err() {
+                                return (None, None);
+                            }
+                            let start = Instant::now();
+                            let ok = TcpStream::connect_timeout(
+                                &SocketAddr::new(path.peer.into(), port),
+                                Duration::from_millis(650),
+                            )
+                            .is_ok();
+                            (Some(ok), ok.then(|| start.elapsed().as_secs_f64() * 1000.))
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                jobs.into_iter()
+                    .map(|j| j.join().unwrap_or_default())
+                    .collect::<Vec<_>>()
+            });
+            h.service_paths = tests.iter().map(|x| x.0).collect();
             svc.port = Some(port);
-            svc.ok = Some(ok);
-            svc.connect_ms = ok.then(|| start.elapsed().as_secs_f64() * 1000.);
+            (svc.ok, svc.connect_ms) = tests[h.active];
             break;
         }
     }
@@ -179,7 +189,7 @@ fn counters(c: &Config) -> [u64; 4] {
     })
 }
 pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
-    let mut prev = [[0; 4]; 2];
+    let mut prev = vec![[0; 4]; c.paths().len()];
     let mut last = Instant::now();
     let mut first = true;
     loop {
@@ -197,7 +207,7 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             h.cadence_seconds
         );
         println!("    PATH             RX Mb/s  TX Mb/s   RTT ms  JITTER    LOSS    MTU    DROPS");
-        for (i, p) in std::iter::once(c).chain(c.secondary().as_ref()).enumerate() {
+        for (i, p) in c.paths().iter().enumerate() {
             let v = counters(p);
             let rate = |j: usize| {
                 if first {
@@ -206,21 +216,17 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                     v[j].saturating_sub(prev[i][j]) as f64 * 8. / elapsed / 1e6
                 }
             };
-            let q = &h.quality[i];
+            let Some(q) = h.quality.get(i) else { continue };
             println!(
                 " {}  {:15} {:7.2} {:8.2} {:8} {:6.1} {:6.1}% {:6} {:8}",
-                if i == usize::from(h.using_backup) {
-                    "*"
-                } else {
-                    " "
-                },
+                if i == h.active { "*" } else { " " },
                 p.name,
                 rate(0),
                 rate(1),
                 q.rtt_ms.map_or("-".into(), |x| format!("{x:.1}")),
                 q.jitter_ms,
                 q.loss_pct,
-                h.mtu[i].unwrap_or_default(),
+                h.mtu.get(i).copied().flatten().unwrap_or_default(),
                 v[2] + v[3]
             );
             prev[i] = v
@@ -240,6 +246,10 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
         println!(
             "Cycle {:.1} ms   last audit {:.1} ms   alerts {:?}",
             h.profile.cycle_ms, h.profile.audit_ms, h.profile.alerts
+        );
+        println!(
+            "Warnings {:?}   TCP paths {:?}   hourly RTT {:?}   errors {:?}",
+            h.warnings, h.service_paths, h.hourly_ms, h.path_errors
         );
         for err in [&h.error, &h.backup_error].into_iter().flatten() {
             println!("{err:?}")

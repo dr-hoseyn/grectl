@@ -14,6 +14,8 @@ pub struct Config {
     pub local: IpAddr,
     pub remote: IpAddr,
     pub backup: Option<Backup>,
+    #[serde(default)]
+    pub backups: Vec<Backup>,
     pub inner: Ipv4Addr,
     pub peer: Ipv4Addr,
     pub mtu: Option<u32>,
@@ -81,7 +83,18 @@ impl Config {
             anyhow::bail!("primary endpoints must be IPv4")
         };
         let mut ips = vec![l, r, self.inner, self.peer];
-        if let Some(b) = &self.backup {
+        ensure!(
+            self.backups.is_empty() || self.backup.is_some(),
+            "first backup required"
+        );
+        ensure!(self.backups.len() <= 7, "maximum eight backups");
+        let mut endpoints = vec![(self.local, self.remote)];
+        for b in self.backup.iter().chain(&self.backups) {
+            ips.extend([b.inner, b.peer]);
+        }
+        for b in self.backup.iter().chain(&self.backups) {
+            ensure!(!endpoints.contains(&(b.local, b.remote)), "duplicate path");
+            endpoints.push((b.local, b.remote));
             ensure!(
                 self.name.len() <= 13,
                 "leave two characters for backup device"
@@ -92,7 +105,7 @@ impl Config {
                     && (b.local, b.remote) != (self.local, self.remote),
                 "need distinct backup path with matching address families"
             );
-            ips.extend([b.inner, b.peer]);
+
             for ip in [b.local, b.remote] {
                 ensure!(
                     !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast(),
@@ -140,18 +153,35 @@ impl Config {
         Ok(())
     }
     pub fn secondary(&self) -> Option<Self> {
-        let b = self.backup.as_ref()?;
-        Some(Self {
-            name: format!("{}_b", self.name),
-            local: b.local,
-            remote: b.remote,
-            inner: b.inner,
-            peer: b.peer,
-            backup: None,
-            forward: vec![],
-            routes: vec![],
-            ..self.clone()
-        })
+        self.alternates().into_iter().next()
+    }
+    pub fn paths(&self) -> Vec<Self> {
+        std::iter::once(self.clone())
+            .chain(self.alternates())
+            .collect()
+    }
+    pub fn alternates(&self) -> Vec<Self> {
+        self.backup
+            .iter()
+            .chain(&self.backups)
+            .enumerate()
+            .map(|(i, b)| Self {
+                name: if i == 0 {
+                    format!("{}_b", self.name)
+                } else {
+                    format!("{}_{}", self.name, i + 1)
+                },
+                backups: vec![],
+                local: b.local,
+                remote: b.remote,
+                inner: b.inner,
+                peer: b.peer,
+                backup: None,
+                forward: vec![],
+                routes: vec![],
+                ..self.clone()
+            })
+            .collect()
     }
     pub fn effective_mtu(&self, underlay: u32) -> Result<u32> {
         let max = underlay

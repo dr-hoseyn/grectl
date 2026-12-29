@@ -10,12 +10,19 @@ pub struct State {
     #[serde(default)]
     pub using_backup: bool,
     #[serde(default)]
+    pub active: usize,
+    #[serde(default)]
     pub learned_at: u64,
     #[serde(default)]
     pub rule_version: u8,
     pub mtu: u32,
     pub snapshot: Value,
     pub rules: Option<String>,
+}
+impl State {
+    pub fn index(&self) -> usize {
+        self.active.max(usize::from(self.using_backup))
+    }
 }
 pub fn save(path: &Path, obj: &impl Serialize) -> Result<()> {
     let tmp = path.with_extension("tmp");
@@ -227,7 +234,11 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     if let Some(s) = &old {
         check_config(s, c)?
     }
-    let using_backup = old.as_ref().is_some_and(|s| s.using_backup) && !c.forward.is_empty();
+    let active = if c.forward.is_empty() {
+        0
+    } else {
+        old.as_ref().map_or(0, State::index)
+    };
     let fallback = || -> Result<(String, u32)> {
         let (dev, mtu) = underlay(c)?;
         Ok((dev, c.effective_mtu(mtu)?))
@@ -295,7 +306,7 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     let edit = before.is_some() != desired
         || old
             .as_ref()
-            .is_some_and(|s| s.cfg.forward != c.forward || (desired && s.rule_version < 1));
+            .is_some_and(|s| s.cfg.forward != c.forward || (desired && s.rule_version < 2));
     if !edit
         && have_addr
         && missing.is_empty()
@@ -371,11 +382,11 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         );
         if edit {
             let previous = if let Some(s) = old.as_ref().filter(|_| before.is_some()) {
-                render_path(&s.cfg, desired, s.using_backup)?
+                render_path(&s.cfg, desired, s.index())?
             } else {
                 format!("delete table ip {}", table(c))
             };
-            nft(&render_path(c, before.is_some(), using_backup)?)?;
+            nft(&render_path(c, before.is_some(), active)?)?;
             u.firewall = Some(previous);
         }
         let after = if desired {
@@ -387,9 +398,10 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
             path,
             &State {
                 cfg: c.clone(),
-                using_backup,
+                using_backup: active != 0,
+                active,
                 learned_at,
-                rule_version: 1,
+                rule_version: 2,
                 mtu,
                 snapshot,
                 rules: after,
@@ -426,7 +438,7 @@ pub fn adjust_mtu(c: &Config, path: &Path, mtu: u32, learned: bool) -> Result<()
     crate::event("mtu_changed", &format!("{} {old} -> {mtu}", c.name));
     Ok(())
 }
-pub fn switch(c: &Config, path: &Path, backup: bool) -> Result<()> {
+pub fn switch(c: &Config, path: &Path, backup: usize) -> Result<()> {
     let mut s = state(path)?.context("no primary state")?;
     ensure!(
         c.backup.is_some() && !c.forward.is_empty() && s.cfg == *c,
@@ -436,15 +448,11 @@ pub fn switch(c: &Config, path: &Path, backup: bool) -> Result<()> {
         s.rules.is_some() && rules(c)? == s.rules,
         "preserving modified firewall"
     );
-    if s.using_backup == backup {
+    if s.index() == backup {
         return Ok(());
     }
-    let secondary = c.secondary();
-    let target = if backup {
-        secondary.as_ref().context("missing secondary")?
-    } else {
-        c
-    };
+    let paths = c.paths();
+    let target = paths.get(backup).context("missing path")?;
     let owner = state(&path.with_file_name(format!("{}.json", target.name)))?
         .context("missing switch target state")?;
     ensure!(
@@ -456,9 +464,10 @@ pub fn switch(c: &Config, path: &Path, backup: bool) -> Result<()> {
         &owner,
     )?;
     check_peer(target)?;
-    let undo = render_path(c, true, s.using_backup)?;
+    let undo = render_path(c, true, s.index())?;
     nft(&render_path(c, true, backup)?)?;
-    s.using_backup = backup;
+    s.active = backup;
+    s.using_backup = backup != 0;
     let result = (|| -> Result<()> {
         s.rules = Some(rules(c)?.context("missing updated table")?);
         save(path, &s)

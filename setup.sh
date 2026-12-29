@@ -93,7 +93,7 @@ if [[ $role == tune ]]; then
 fi
 if [[ -z $peer ]]; then
  ask 'Other server primary IPv4: ' peer
- ask 'Other server backup IPv4 or IPv6 (Enter to skip): ' backup
+ ask 'Backup peer IPs, comma-separated (Enter to skip): ' backup
 fi
 if [[ $role == iran && -z $ports ]]; then
  ask 'Forward rules (example tcp:443:8443,both:8000-8100): ' ports
@@ -135,10 +135,16 @@ if role=="iran":
 else:
     check(not ports,"Only the ingress host accepts port rules")
 if br:
-    other = pair(bl,br)
-    check(other!=main,"Backup must differ from primary")
-    print("[backup]")
-    write_pair(*other,1)
+    remotes = br.split(",")
+    locals_ = bl.split(",") if bl else [""]*len(remotes)
+    check(len(remotes)==len(locals_) and len(remotes)<=8,"Expected matching lists of up to eight backups")
+    seen={main}
+    for n,(a,b) in enumerate(zip(locals_,remotes),1):
+        other=pair(a.strip(),b.strip())
+        check(other not in seen,"Duplicate backup")
+        seen.add(other)
+        print("[backup]" if n==1 else "[[backups]]")
+        write_pair(*other,n)
 if role=="iran":
     for entry in ports.split(","):
         m=re.fullmatch(r"(tcp|udp|both):(\d+(?:-\d+)?)(?::(\d+(?:-\d+)?))?",entry.strip())
@@ -207,7 +213,7 @@ if [[ -e $config ]] && systemctl is-active --quiet "$unit"; then
  exit 0
 fi
 if [[ ! -e $config ]]; then
- for dev in gre1 gre1_b; do
+ for dev in gre1 gre1_b gre1_{2..8}; do
    if ip link show "$dev" >/dev/null 2>&1 || [[ -e /var/lib/grectl/$dev.json ]]; then die "Existing $dev requires manual review"; fi
  done
  if systemctl is-active --quiet "$unit" || systemctl is-enabled --quiet "$unit"; then die "Existing service requires manual review"; fi

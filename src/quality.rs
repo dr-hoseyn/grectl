@@ -34,51 +34,94 @@ impl Window {
 }
 #[derive(Default)]
 pub struct Selector {
+    candidate: Option<usize>,
     misses: u32,
     wins: u32,
     hold_until: u64,
 }
 impl Selector {
-    // Hard outages bypass the quality hold. Only a responding path can take over.
-    pub fn decision(
+    pub fn choose(
+        &mut self,
+        i: usize,
+        r: &[Option<f64>],
+        h: &crate::health::Health,
+        threshold: u32,
+        now: u64,
+    ) -> Option<(usize, &'static str)> {
+        self.misses = if r[i].is_none() {
+            self.misses.saturating_add(1)
+        } else {
+            0
+        };
+        let svc = |k: usize| {
+            if now.saturating_sub(h.service.checked) <= 25 && !h.service.paused {
+                h.service_paths.get(k).copied().flatten()
+            } else {
+                None
+            }
+        };
+        let cost = |k: usize| {
+            let v = h.quality[k].cost.unwrap_or(1e6);
+            let learned = h.hourly_ms.get(k).copied().flatten().unwrap_or(v);
+            v + (learned - v).clamp(-25., 25.) * 0.1
+        };
+        let j = (0..r.len())
+            .filter(|&j| j != i && r[j].is_some())
+            .min_by(|&a, &b| {
+                (svc(a) == Some(false))
+                    .cmp(&(svc(b) == Some(false)))
+                    .then_with(|| cost(a).total_cmp(&cost(b)))
+            });
+        if j != self.candidate {
+            self.wins = 0;
+            self.candidate = j;
+        }
+        let j = j?;
+        if self.misses >= threshold {
+            return Some((j, "outage"));
+        }
+        let a = cost(i);
+        let b = cost(j);
+        let service = svc(i) == Some(false) && svc(j) == Some(true);
+        let better = b + 15. < a && b < a * 0.75;
+        let home = j == 0 && b <= a * 1.05 + 2.;
+        let enough = h.quality[i].samples >= 8 && h.quality[j].samples >= 8;
+        let gain = service || ((better || home) && h.quality[j].loss_pct <= h.quality[i].loss_pct);
+        if now >= self.hold_until
+            && enough
+            && gain
+            && !(svc(j) == Some(false) && svc(i) != Some(false))
+        {
+            self.wins = self.wins.saturating_add(1)
+        } else {
+            self.wins = 0
+        }
+        (self.wins >= 3).then_some((
+            j,
+            if service {
+                "service"
+            } else if better {
+                "quality"
+            } else {
+                "primary_recovered"
+            },
+        ))
+    }
+    #[cfg(test)]
+    fn decision(
         &mut self,
         active: bool,
-        samples: [Option<f64>; 2],
+        r: [Option<f64>; 2],
         q: &[Quality; 2],
         threshold: u32,
         now: u64,
     ) -> Option<&'static str> {
-        let i = usize::from(active);
-        let j = 1 - i;
-        if samples[i].is_none() {
-            self.misses = self.misses.saturating_add(1)
-        } else {
-            self.misses = 0
-        }
-        if samples[j].is_none() {
-            self.wins = 0;
-            return None;
-        }
-        if self.misses >= threshold {
-            return Some("outage");
-        }
-        let (Some(a), Some(b)) = (q[i].cost, q[j].cost) else {
-            return None;
+        let h = crate::health::Health {
+            quality: q.to_vec(),
+            ..Default::default()
         };
-        let enough = q.iter().all(|v| v.samples >= 8);
-        let better = b + 15. < a && b < a * 0.75;
-        // Prefer the primary only once scores are close, including after outage.
-        let home = active && b <= a * 1.05 + 2.;
-        if enough && now >= self.hold_until && (better || home) && q[j].loss_pct <= q[i].loss_pct {
-            self.wins = self.wins.saturating_add(1);
-        } else {
-            self.wins = 0
-        }
-        (self.wins >= 3).then_some(if better {
-            "quality"
-        } else {
-            "primary_recovered"
-        })
+        self.choose(active as usize, &r, &h, threshold, now)
+            .map(|p| p.1)
     }
     pub fn switched(&mut self, now: u64) {
         self.hold_until = now + 30;

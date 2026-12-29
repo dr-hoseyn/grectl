@@ -10,7 +10,12 @@ pub fn now() -> u64 {
 #[serde(default)]
 pub struct Health {
     pub started: u64,
-    pub quality: [crate::quality::Quality; 2],
+    pub quality: Vec<crate::quality::Quality>,
+    pub active: usize,
+    pub path_errors: Vec<Option<String>>,
+    pub service_paths: Vec<Option<bool>>,
+    pub warnings: Vec<String>,
+    pub hourly_ms: Vec<Option<f64>>,
     pub cadence_seconds: u64,
     pub last_switch: u64,
     pub switch_reason: String,
@@ -19,7 +24,7 @@ pub struct Health {
     pub profile: crate::telemetry::Profile,
     pub audits: u64,
     pub netlink: bool,
-    pub mtu: [Option<u64>; 2],
+    pub mtu: Vec<Option<u64>>,
     pub using_backup: bool,
     pub primary_rtt: Option<f64>,
     pub backup_rtt: Option<f64>,
@@ -74,12 +79,16 @@ impl Health {
             if q.samples == 0 {
                 continue;
             }
-            let label = if i == 0 { "primary" } else { "backup" };
+            let label = match i {
+                0 => "primary".to_owned(),
+                1 => "backup".to_owned(),
+                _ => format!("backup{i}"),
+            };
             for (key, value) in [
                 ("loss_percent", Some(q.loss_pct)),
                 ("jitter_ms", Some(q.jitter_ms)),
                 ("rtt_ms", q.rtt_ms),
-                ("mtu", self.mtu[i].map(|m| m as f64)),
+                ("mtu", self.mtu.get(i).copied().flatten().map(|m| m as f64)),
             ] {
                 if let Some(v) = value {
                     s.push_str(&format!("grectl_path_{key}{{path=\"{label}\"}} {v}\n"));
