@@ -43,6 +43,7 @@ jobs:
       - run: |
           sudo modprobe sch_netem || true
           sudo bash tests/netns.sh quality
+          sudo bash tests/netns.sh backup-split
           sudo bash tests/netns.sh load
           sudo bash tests/netns.sh backup4 > "$RUNNER_TEMP/ipv4.log" 2>&1 &
           v4=$!

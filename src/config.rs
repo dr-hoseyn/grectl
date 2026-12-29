@@ -31,6 +31,10 @@ pub struct Config {
     pub interval: Option<u64>,
     pub failures: Option<u32>,
     pub service_checks: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub balance: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_echo_port: Option<u16>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +153,7 @@ impl Config {
         if let Some(m) = self.mtu {
             ensure!((576..=65511).contains(&m), "invalid mtu")
         }
+        ensure!(self.udp_echo_port != Some(0), "invalid UDP echo port");
         self.mappings()?;
         Ok(())
     }

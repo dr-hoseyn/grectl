@@ -7,9 +7,14 @@ pub fn table(c: &Config) -> String {
 }
 // A single nft transaction. Only the dedicated table may be replaced.
 pub fn render(c: &Config, replace: bool) -> Result<String> {
-    render_path(c, replace, 0)
+    render_path(c, replace, 0, None)
 }
-pub fn render_path(c: &Config, replace: bool, backup: usize) -> Result<String> {
+pub fn render_path(
+    c: &Config,
+    replace: bool,
+    backup: usize,
+    share: Option<(usize, u8)>,
+) -> Result<String> {
     let t = table(c);
     let mut s = String::new();
     if replace {
@@ -40,58 +45,71 @@ pub fn render_path(c: &Config, replace: bool, backup: usize) -> Result<String> {
         }
         writeln!(s,"add rule ip {t} guard iifname \"{}\" ct direction reply ct status dnat ct original ip daddr {} meta l4proto udp counter comment \"grectl-udp-reply\"",device.name,c.local)?;
     }
-    let path = paths
-        .get(backup)
-        .ok_or_else(|| anyhow::anyhow!("unknown path"))?;
-    let name = &path.name;
-    let peer = path.peer;
-    let local = c.local;
-    for m in c.mappings()? {
-        let p = m.proto;
-        let mut start = m.start;
-        loop {
-            let end = if m.dest == m.start {
-                m.end
-            } else {
-                m.end.min(start.saturating_add(127))
-            };
-            let ports = if start == end {
-                start.to_string()
-            } else {
-                format!("{start}-{end}")
-            };
-            let suffix = if m.dest == m.start {
-                String::new()
-            } else if start == end {
-                format!(":{}", m.dest + (start - m.start))
-            } else {
-                let map = (start..=end)
-                    .map(|i| format!("{i} : {}", m.dest + (i - m.start)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(":{p} dport map {{ {map} }}")
-            };
-            writeln!(s,"add rule ip {t} incoming iifname != \"{name}\" ip daddr {local} {p} dport {ports} counter dnat to {peer}{suffix}")?;
-            if end == m.end {
-                break;
+    let mut choices = vec![];
+    if let Some((j, pct)) = share {
+        anyhow::ensure!(j != backup && (1..100).contains(&pct), "invalid split");
+        choices.push((j, format!("numgen random mod 100 < {pct} ")));
+    }
+    choices.push((backup, String::new()));
+    let excluded = paths
+        .iter()
+        .map(|p| format!("\"{}\"", p.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for (idx, selector) in choices {
+        let path = paths
+            .get(idx)
+            .ok_or_else(|| anyhow::anyhow!("unknown path"))?;
+        let name = &path.name;
+        let peer = path.peer;
+        let local = c.local;
+        for m in c.mappings()? {
+            let p = m.proto;
+            let mut start = m.start;
+            loop {
+                let end = if m.dest == m.start {
+                    m.end
+                } else {
+                    m.end.min(start.saturating_add(127))
+                };
+                let ports = if start == end {
+                    start.to_string()
+                } else {
+                    format!("{start}-{end}")
+                };
+                let suffix = if m.dest == m.start {
+                    String::new()
+                } else if start == end {
+                    format!(":{}", m.dest + (start - m.start))
+                } else {
+                    let map = (start..=end)
+                        .map(|i| format!("{i} : {}", m.dest + (i - m.start)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(":{p} dport map {{ {map} }}")
+                };
+                writeln!(s,"add rule ip {t} incoming iifname != {{ {excluded} }} ip daddr {local} {p} dport {ports} {selector}counter dnat to {peer}{suffix}")?;
+                if end == m.end {
+                    break;
+                }
+                start = end + 1;
             }
-            start = end + 1;
+            let flow=format!("ct direction original ct status dnat ct original ip daddr {local} meta l4proto {p} ct original proto-dst {}-{} ip daddr {peer}",m.start,m.end);
+            let flow = if m.start == m.end {
+                flow.replace(&format!("{}-{}", m.start, m.end), &m.start.to_string())
+            } else {
+                flow
+            };
+            writeln!(
+                s,
+                "add rule ip {t} guard {flow} oifname != \"{name}\" counter drop"
+            )?;
+            writeln!(
+                s,
+                "add rule ip {t} outgoing {flow} oifname \"{name}\" counter snat to {}",
+                path.inner
+            )?;
         }
-        let flow=format!("ct direction original ct status dnat ct original ip daddr {local} meta l4proto {p} ct original proto-dst {}-{} ip daddr {peer}",m.start,m.end);
-        let flow = if m.start == m.end {
-            flow.replace(&format!("{}-{}", m.start, m.end), &m.start.to_string())
-        } else {
-            flow
-        };
-        writeln!(
-            s,
-            "add rule ip {t} guard {flow} oifname != \"{name}\" counter drop"
-        )?;
-        writeln!(
-            s,
-            "add rule ip {t} outgoing {flow} oifname \"{name}\" counter snat to {}",
-            path.inner
-        )?;
     }
     Ok(s)
 }

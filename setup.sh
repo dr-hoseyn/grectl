@@ -8,12 +8,14 @@ case "$role" in
  iran|foreign|upgrade|tune|remove) shift;;
  *) echo 'Usage: grectl-setup iran|foreign|upgrade|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
 esac
-profile=auto bbr=on restore_forwarding=0
+profile=auto bbr=on restore_forwarding=0 balance=off echo_port=
 peer= local_ip= backup= backup_local= ports= ssh_port= print=0
 while (($#)); do
  case "$1" in
  --restore-forwarding) restore_forwarding=1; shift; continue;;
  --profile) profile=$2;;
+ --balance) balance=on; shift; continue;;
+ --udp-echo-port) echo_port=$2;;
  --no-bbr) bbr=off; shift; continue;;
  --print) print=1; shift; continue;;
  --peer) peer=$2;;
@@ -104,9 +106,9 @@ if [[ $role == iran && -z $ssh_port ]]; then
  ssh_port=${ssh_port:-22}
 fi
 render(){
- python3 - "$role" "$local_ip" "$peer" "$backup_local" "$backup" "$ports" "$ssh_port" <<'PY'
+ python3 - "$role" "$local_ip" "$peer" "$backup_local" "$backup" "$ports" "$ssh_port" "$balance" "$echo_port" <<'PY'
 import ipaddress as ip, json, re, subprocess, sys
-role, local, peer, bl, br, ports, ssh = sys.argv[1:]
+role, local, peer, bl, br, ports, ssh, balance, echo_port = sys.argv[1:]
 def check(ok, message):
     if not ok:
         sys.exit(message)
@@ -127,6 +129,12 @@ i=1 if role=="iran" else 2
 def write_pair(a,b,n):
     print(f'local = "{a}"\nremote = "{b}"\ninner = "10.77.{n}.{i}"\npeer = "10.77.{n}.{3-i}"')
 print('name = "gre1"')
+if balance=="on":
+    check(role=="iran" and br,"Balancing needs ingress with backup")
+    print("balance = true")
+if echo_port:
+    check(role=="iran" and echo_port.isdecimal() and 0<int(echo_port)<=65535,"Invalid UDP echo port")
+    print("udp_echo_port = "+str(int(echo_port)))
 main = pair(local,peer,True)
 write_pair(*main,0)
 if role=="iran":

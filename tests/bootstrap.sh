@@ -15,7 +15,7 @@ ip -n installtest addr add 192.0.2.1/24 dev wan
 ip -n installtest addr add 2001:db8:20::1/64 dev wan nodad
 mkdir "$drop"
 printf '[Service]\nNetworkNamespacePath=/run/netns/installtest\n' > "$drop/network.conf"
-deb=grectl_0.5.0_amd64.deb
+deb=grectl_0.6.0_amd64.deb
 (cd target && sha256sum --strict -c "$deb.sha256")
 cp "target/$deb" "$tmp/bad.deb"
 printf 'x' >> "$tmp/bad.deb"
@@ -56,7 +56,7 @@ PY
  printf '0\n' | ip netns exec installtest grectl menu
  ip netns exec installtest grectl doctor
  if ip -n installtest -o link |grep -q grepf; then exit 1;fi
- grep -q '"rule_version": 2' /var/lib/grectl/gre1.json
+ grep -q '"rule_version": 3' /var/lib/grectl/gre1.json
  if ip netns exec installtest sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then
    test "$(ip netns exec installtest sysctl -n net.ipv4.tcp_congestion_control)" = bbr
    echo BBR_ACTIVE

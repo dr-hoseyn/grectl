@@ -12,6 +12,7 @@ pub struct Health {
     pub started: u64,
     pub quality: Vec<crate::quality::Quality>,
     pub active: usize,
+    pub adaptive: crate::adaptive::Report,
     pub path_errors: Vec<Option<String>>,
     pub service_paths: Vec<Option<bool>>,
     pub warnings: Vec<String>,

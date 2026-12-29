@@ -15,6 +15,8 @@ pub struct State {
     pub learned_at: u64,
     #[serde(default)]
     pub rule_version: u8,
+    #[serde(default)]
+    pub share: Option<(usize, u8)>,
     pub mtu: u32,
     pub snapshot: Value,
     pub rules: Option<String>,
@@ -126,6 +128,8 @@ fn check_config(s: &State, c: &Config) -> Result<()> {
     old.mtu = c.mtu;
     old.failures = c.failures;
     old.interval = c.interval;
+    old.balance = c.balance;
+    old.udp_echo_port = c.udp_echo_port;
     old.service_checks = c.service_checks;
     old.management_ports.clone_from(&c.management_ports);
     ensure!(
@@ -239,6 +243,10 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     } else {
         old.as_ref().map_or(0, State::index)
     };
+    let share = old
+        .as_ref()
+        .filter(|s| c.balance && s.cfg.forward == c.forward)
+        .and_then(|s| s.share);
     let fallback = || -> Result<(String, u32)> {
         let (dev, mtu) = underlay(c)?;
         Ok((dev, c.effective_mtu(mtu)?))
@@ -304,9 +312,9 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         );
     }
     let edit = before.is_some() != desired
-        || old
-            .as_ref()
-            .is_some_and(|s| s.cfg.forward != c.forward || (desired && s.rule_version < 2));
+        || old.as_ref().is_some_and(|s| {
+            s.cfg.forward != c.forward || (desired && s.rule_version < 3 || s.share != share)
+        });
     if !edit
         && have_addr
         && missing.is_empty()
@@ -382,11 +390,11 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         );
         if edit {
             let previous = if let Some(s) = old.as_ref().filter(|_| before.is_some()) {
-                render_path(&s.cfg, desired, s.index())?
+                render_path(&s.cfg, desired, s.index(), s.share)?
             } else {
                 format!("delete table ip {}", table(c))
             };
-            nft(&render_path(c, before.is_some(), active)?)?;
+            nft(&render_path(c, before.is_some(), active, share)?)?;
             u.firewall = Some(previous);
         }
         let after = if desired {
@@ -401,7 +409,8 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
                 using_backup: active != 0,
                 active,
                 learned_at,
-                rule_version: 2,
+                rule_version: 3,
+                share,
                 mtu,
                 snapshot,
                 rules: after,
@@ -438,7 +447,7 @@ pub fn adjust_mtu(c: &Config, path: &Path, mtu: u32, learned: bool) -> Result<()
     crate::event("mtu_changed", &format!("{} {old} -> {mtu}", c.name));
     Ok(())
 }
-pub fn switch(c: &Config, path: &Path, backup: usize) -> Result<()> {
+pub fn switch(c: &Config, path: &Path, backup: usize, share: Option<(usize, u8)>) -> Result<()> {
     let mut s = state(path)?.context("no primary state")?;
     ensure!(
         c.backup.is_some() && !c.forward.is_empty() && s.cfg == *c,
@@ -448,24 +457,27 @@ pub fn switch(c: &Config, path: &Path, backup: usize) -> Result<()> {
         s.rules.is_some() && rules(c)? == s.rules,
         "preserving modified firewall"
     );
-    if s.index() == backup {
+    if s.index() == backup && s.share == share {
         return Ok(());
     }
     let paths = c.paths();
-    let target = paths.get(backup).context("missing path")?;
-    let owner = state(&path.with_file_name(format!("{}.json", target.name)))?
-        .context("missing switch target state")?;
-    ensure!(
-        owner.cfg == *target && addr(target)?,
-        "incorrect switch target"
-    );
-    verify_link(
-        &link(&target.name)?.context("missing switch target")?,
-        &owner,
-    )?;
-    check_peer(target)?;
-    let undo = render_path(c, true, s.index())?;
-    nft(&render_path(c, true, backup)?)?;
+    for index in std::iter::once(backup).chain(share.map(|x| x.0)) {
+        let target = paths.get(index).context("missing path")?;
+        let owner = state(&path.with_file_name(format!("{}.json", target.name)))?
+            .context("missing switch target state")?;
+        ensure!(
+            owner.cfg == *target && addr(target)?,
+            "incorrect switch target"
+        );
+        verify_link(
+            &link(&target.name)?.context("missing switch target")?,
+            &owner,
+        )?;
+        check_peer(target)?;
+    }
+    let undo = render_path(c, true, s.index(), s.share)?;
+    nft(&render_path(c, true, backup, share)?)?;
+    s.share = share;
     s.active = backup;
     s.using_backup = backup != 0;
     let result = (|| -> Result<()> {

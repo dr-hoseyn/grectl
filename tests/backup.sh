@@ -35,6 +35,9 @@ EOF
  done
 fi
 peer(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c "$tmp/b.toml" "$@"; }
+if [[ $1 == backup-split ]]; then
+ sed -i '1i balance = true' "$tmp/a.toml"
+fi
 peer apply
 A apply
 ip netns exec "$a" ping -c1 -W2 -I gre1_b 10.77.1.2
@@ -43,6 +46,37 @@ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
 sleep 2
 A health
+if [[ $1 == backup-split ]]; then
+ for i in {1..20}; do
+   if A profile | grep -q '50,'; then break; fi
+   sleep 1
+ done
+ A profile
+ A history | grep '"time"'
+ ip netns exec "$u" python3 - <<'PY'
+import socket, collections
+for kind,port in [(1,443),(2,8080)]:
+    counts=collections.Counter()
+    for _ in range(120):
+        with socket.socket(2,kind) as s:
+            s.settimeout(2)
+            s.connect(("192.0.2.1",port))
+            replies=set()
+            for n in range(4 if kind==2 else 1):
+                if kind==2:s.send(b"test")
+                replies.add(s.recv(96).split(b":")[0])
+            assert len(replies)==1
+            counts.update(replies)
+    print(counts)
+    assert min(counts[b"10.77.0.1"],counts[b"10.77.1.1"])>25
+PY
+ kill -TERM "$pid"
+ wait "$pid"
+ A tunnel delete --confirm
+ peer tunnel delete --confirm
+ echo SPLIT_PASS
+ exit 0
+fi
 ip netns exec "$u" python3 tests/echo.py 8443
 if [[ $1 == backup4 ]]; then
  ip -n "$b" link set gre1_2 down

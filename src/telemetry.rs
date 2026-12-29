@@ -234,6 +234,17 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             now().saturating_sub(h.checked),
             h.cadence_seconds
         );
+        println!(
+            "New flow targets (%) {:?}    Conntrack {:?}    TCP {}",
+            h.adaptive.weights, h.profile.conntrack, h.adaptive.cc
+        );
+        println!(
+            "Core load (%) {:.0?}    Kernel deltas {:?}",
+            h.adaptive.cores, h.adaptive.kernel
+        );
+        for (i, w) in h.adaptive.windows.iter().enumerate() {
+            println!("Path {i} loss 10s/60s/15m  {:.1}/{:.1}/{:.1}%  UDP echo loss {:?}  congestion {:?}",w[0].loss,w[1].loss,w[2].loss,h.adaptive.udp.get(i).filter(|v|v.samples>0).map(|v|v.loss),h.adaptive.congested.get(i));
+        }
         println!("    PATH             RX Mb/s  TX Mb/s   RTT ms  JITTER    LOSS    MTU    DROPS");
         for (i, p) in c.paths().iter().enumerate() {
             let v = counters(p);

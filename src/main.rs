@@ -1,3 +1,4 @@
+mod adaptive;
 mod command;
 mod config;
 mod events;
@@ -27,7 +28,7 @@ use std::{
 const USAGE: &str = "grectl [-c FILE] [--json] COMMAND
   config validate | config backup | config reload | plan | apply | run
   tunnel create|up|down|delete|list|inspect
-  status | health | diagnose | metrics | dashboard [--once] | profile | menu | doctor
+  status | health | diagnose | metrics | dashboard [--once] | profile | menu | doctor | update | history
   down/delete require --confirm and a stopped daemon
   default config /etc/grectl/gre1.toml";
 fn print_value(v: Value, machine: bool) {
@@ -71,6 +72,7 @@ struct PathMonitor {
     discovery: [mtu::Discovery; 9],
     sampler: telemetry::Sampler,
     history: learning::History,
+    adaptive: adaptive::Engine,
 }
 impl PathMonitor {
     fn tick(&mut self, c: &Config, path: &Path, h: &mut Health) -> Result<()> {
@@ -96,14 +98,17 @@ impl PathMonitor {
             .enumerate()
             .map(|(i, &r)| self.windows[i].record(r))
             .collect();
-        let mut i = state(path)?.context("missing state")?.index();
+        let current = state(path)?.context("missing state")?;
+        let mut i = current.index();
+        let mut share = current.share;
         ensure!(i < paths.len(), "invalid active index");
         h.active = i;
         h.using_backup = i > 0;
         self.history.update(c, &paths, &results, h);
         if paths.len() > 1 && !c.forward.is_empty() {
             if let Some((next, reason)) = self.selector.choose(i, &results, h, threshold, now()) {
-                switch(c, path, next)?;
+                switch(c, path, next, None)?;
+                share = None;
                 self.selector.switched(now());
                 h.active = next;
                 h.using_backup = next != 0;
@@ -133,6 +138,12 @@ impl PathMonitor {
             event("mtu_probe_error", &e.to_string())
         }
         self.sampler.capture(c, h);
+        let next = self.adaptive.step(c, h, &results, share);
+        if next != share {
+            switch(c, path, i, next)?;
+            event("split_changed", &format!("{next:?}"));
+        }
+        h.adaptive.weights = adaptive::weights(paths.len(), i, next);
         Ok(())
     }
 }
@@ -314,7 +325,7 @@ fn execute() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    if op == "menu" || op == "doctor" {
+    if op == "menu" || op == "doctor" || op == "update" {
         ensure!(
             std::process::Command::new("/usr/bin/grectl-admin")
                 .arg(op)
@@ -354,9 +365,10 @@ fn execute() -> Result<()> {
         "dashboard" | "dashboard --once" => {
             return telemetry::dashboard(&c, &file(&c, "health"), op.ends_with("--once"))
         }
+        "history" => adaptive::read_history(&c)?,
         "profile" => {
             let h: Health = serde_json::from_slice(&fs::read(file(&c, "health"))?)?;
-            json!({"active":h.active,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
+            json!({"active":h.active,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"adaptive":h.adaptive,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
         }
         "config validate" => json!({"valid":true,"tunnel":c.name,"mappings":c.mappings()?.len()}),
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),

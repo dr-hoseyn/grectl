@@ -1,0 +1,321 @@
+use crate::{
+    config::Config,
+    health::{now, Health},
+    network::check_peer,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs,
+    net::UdpSocket,
+    time::{Duration, Instant},
+};
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stats {
+    pub samples: usize,
+    pub loss: f64,
+    pub ms: Option<f64>,
+}
+#[derive(Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    pub weights: Vec<u8>,
+    pub windows: Vec<[Stats; 3]>,
+    pub udp: Vec<Stats>,
+    pub cores: Vec<f64>,
+    pub kernel: BTreeMap<String, u64>,
+    pub congested: Vec<bool>,
+    pub cc: String,
+}
+#[derive(Default)]
+pub struct Engine {
+    data: VecDeque<(u64, Vec<Option<f64>>)>,
+    udp: VecDeque<(u64, Vec<Option<f64>>)>,
+    cores: Vec<(u64, u64)>,
+    kernel: BTreeMap<String, u64>,
+    saved: u64,
+    changed: u64,
+    proposal: Option<(usize, u8)>,
+    votes: u8,
+}
+fn summarize(data: &VecDeque<(u64, Vec<Option<f64>>)>, i: usize, from: u64) -> Stats {
+    let mut count = 0;
+    let mut ok = 0;
+    let mut sum = 0.;
+    for (_, v) in data.iter().rev().take_while(|(t, _)| *t >= from) {
+        count += 1;
+        if let Some(Some(ms)) = v.get(i) {
+            ok += 1;
+            sum += ms;
+        }
+    }
+    Stats {
+        samples: count,
+        loss: 100. * (count - ok) as f64 / count.max(1) as f64,
+        ms: (ok > 0).then(|| sum / ok as f64),
+    }
+}
+pub fn weights(n: usize, i: usize, share: Option<(usize, u8)>) -> Vec<u8> {
+    let mut v = vec![0; n];
+    v[i] = 100;
+    if let Some((j, p)) = share {
+        v[j] = p;
+        v[i] = 100 - p;
+    }
+    v
+}
+fn cpu() -> Vec<(u64, u64)> {
+    fs::read_to_string("/proc/stat")
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with("cpu"))
+        .filter_map(|line| {
+            let v: Vec<u64> = line
+                .split_whitespace()
+                .skip(1)
+                .take(8)
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            Some((v.iter().sum(), v.get(3)? + v.get(4)?))
+        })
+        .collect()
+}
+fn kernel() -> BTreeMap<String, u64> {
+    let raw = fs::read_to_string("/proc/net/snmp").unwrap_or_default();
+    let mut out = BTreeMap::new();
+    for pair in raw.lines().collect::<Vec<_>>().chunks_exact(2) {
+        let section = pair[0].split(':').next().unwrap_or("");
+        for (k, v) in pair[0].split_whitespace().zip(pair[1].split_whitespace()) {
+            if matches!(
+                (section, k),
+                ("Udp", "RcvbufErrors" | "SndbufErrors" | "InErrors")
+                    | ("Ip", "ReasmFails" | "FragFails" | "FragCreates")
+                    | ("Tcp", "RetransSegs")
+            ) {
+                if let Ok(value) = v.parse() {
+                    out.insert(k.into(), value);
+                }
+            }
+        }
+    }
+    out
+}
+fn echo(c: &Config, port: u16) -> Option<f64> {
+    check_peer(c).ok()?;
+    let s = UdpSocket::bind((c.inner, 0)).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(650))).ok()?;
+    s.connect((c.peer, port)).ok()?;
+    let data = format!("grectl {:089}", now());
+    let start = Instant::now();
+    s.send(data.as_bytes()).ok()?;
+    let mut buf = [0; 128];
+    let n = s.recv(&mut buf).ok()?;
+    (&buf[..n] == data.as_bytes()).then(|| start.elapsed().as_secs_f64() * 1000.)
+}
+fn history(c: &Config) -> std::path::PathBuf {
+    crate::file(c, "history")
+}
+pub fn read_history(c: &Config) -> anyhow::Result<Value> {
+    let mut rows = vec![];
+    let dir = history(c);
+    if dir.exists() {
+        for f in fs::read_dir(dir)? {
+            let f = f?;
+            if !f.file_type()?.is_file() || f.path().extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let v: Value = serde_json::from_slice(&fs::read(f.path())?)?;
+            if let Some(items) = v.as_array() {
+                rows.extend(
+                    items
+                        .iter()
+                        .filter(|v| v["time"].as_u64().unwrap_or(0) > now().saturating_sub(604800))
+                        .cloned(),
+                );
+            }
+        }
+    }
+    rows.sort_by_key(|v| v["time"].as_u64());
+    Ok(json!(rows))
+}
+fn record(c: &Config, h: &Health, t: u64) -> anyhow::Result<()> {
+    let dir = history(c);
+    fs::create_dir_all(&dir)?;
+    let hour = t / 3600;
+    let file = dir.join(format!("{}.json", hour % 168));
+    let mut rows: Vec<Value> = fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    rows.retain(|v| {
+        v["time"]
+            .as_u64()
+            .is_some_and(|s| s / 3600 == hour && s / 60 != t / 60)
+    });
+    rows.push(json!({"time":t,"paths":h.adaptive.windows.iter().map(|w|&w[1]).collect::<Vec<_>>(),"udp":h.adaptive.udp,"active":h.active,"weights":h.adaptive.weights,"state":h.state}));
+    crate::network::save(&file, &rows)
+}
+impl Engine {
+    pub fn step(
+        &mut self,
+        c: &Config,
+        h: &mut Health,
+        r: &[Option<f64>],
+        share: Option<(usize, u8)>,
+    ) -> Option<(usize, u8)> {
+        let t = now();
+        let paths = c.paths();
+        self.data.push_back((t, r.to_vec()));
+        if let Some(port) = c.udp_echo_port.filter(|_| {
+            !c.forward.is_empty() && !h.service.paused && c.service_checks != Some(false)
+        }) {
+            let samples = std::thread::scope(|s| {
+                paths
+                    .iter()
+                    .map(|p| s.spawn(move || echo(p, port)))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|j| j.join().ok().flatten())
+                    .collect()
+            });
+            self.udp.push_back((t, samples));
+        }
+        for q in [&mut self.data, &mut self.udp] {
+            while q.front().is_some_and(|v| v.0 < t.saturating_sub(900)) || q.len() > 901 {
+                q.pop_front();
+            }
+        }
+        let a = &mut h.adaptive;
+        a.weights = weights(r.len(), h.active, share);
+        a.windows = (0..r.len())
+            .map(|i| [10, 60, 900].map(|d| summarize(&self.data, i, t.saturating_sub(d))))
+            .collect();
+        a.udp = (0..r.len())
+            .map(|i| summarize(&self.udp, i, t.saturating_sub(60)))
+            .collect();
+        a.congested = a
+            .windows
+            .iter()
+            .map(|w| {
+                w[0].samples >= 2
+                    && w[2].samples >= 8
+                    && (w[0].loss >= 25.
+                        || w[0].ms.unwrap_or_default() > w[2].ms.unwrap_or_default() * 1.35 + 10.)
+            })
+            .collect();
+        let curr = cpu();
+        a.cores = curr
+            .iter()
+            .zip(&self.cores)
+            .map(|(&(n, idle), &(p, prev))| {
+                let diff = n.saturating_sub(p);
+                100. * diff.saturating_sub(idle.saturating_sub(prev)) as f64 / diff.max(1) as f64
+            })
+            .collect();
+        self.cores = curr;
+        if a.cores.iter().any(|v| *v > 95.) {
+            h.profile.alerts.push("cpu_core_busy".into());
+        }
+        let counters = kernel();
+        a.kernel.clear();
+        for (key, n) in &counters {
+            let delta = n.saturating_sub(*self.kernel.get(key).unwrap_or(n));
+            if delta > 0 && key != "RetransSegs" {
+                h.profile.alerts.push(key.clone())
+            }
+            a.kernel.insert(key.clone(), delta);
+        }
+        self.kernel = counters;
+        a.cc = fs::read_to_string("/proc/sys/net/ipv4/tcp_congestion_control")
+            .unwrap_or_default()
+            .trim()
+            .into();
+        if a.congested[h.active] && a.kernel.get("RetransSegs").copied().unwrap_or_default() > 0 {
+            h.profile.alerts.push(format!("congestion_review_{}", a.cc));
+        }
+        if t / 60 != self.saved {
+            self.saved = t / 60;
+            if let Err(e) = record(c, h, t) {
+                crate::event("history_error", &e.to_string())
+            }
+        }
+        if !c.balance || c.forward.is_empty() || r.len() < 2 {
+            return None;
+        }
+        let i = h.active;
+        let score = |j: usize| {
+            let w = &h.adaptive.windows[j];
+            let u = &h.adaptive.udp[j];
+            let loss = if w[1].samples >= 5 { w[1].loss } else { 0. };
+            w[1].ms.unwrap_or(999.)
+                + loss * 2.
+                + w[2].ms.unwrap_or(999.) * 0.1
+                + if h.adaptive.congested[j] { 60. } else { 0. }
+                + if u.samples >= 4 {
+                    u.loss * 3. + u.ms.unwrap_or(999.) * 0.2
+                } else {
+                    0.
+                }
+        };
+        let valid = |j: usize| {
+            r[j].is_some()
+                && h.quality[j].samples >= 4
+                && h.service_paths.get(j) != Some(&Some(false))
+                && h.adaptive.windows[j][1].loss < 30.
+                && !(h.adaptive.udp[j].samples >= 5 && h.adaptive.udp[j].loss >= 40.)
+        };
+        let best = (0..r.len())
+            .filter(|&j| j != i && valid(j))
+            .min_by(|&x, &y| score(x).total_cmp(&score(y)));
+        let proposed = if valid(i) {
+            best.map(|j| (j, ratio(score(i), score(j))))
+        } else {
+            None
+        };
+        if share.is_some_and(|(j, _)| {
+            h.path_errors.get(j).is_some_and(Option::is_some)
+                || h.adaptive.windows[j][0].loss >= 75. && h.adaptive.windows[j][0].samples >= 2
+        }) {
+            self.changed = t;
+            self.votes = 0;
+            return None;
+        }
+        if self.proposal != proposed {
+            self.proposal = proposed;
+            self.votes = 0;
+        }
+        self.votes = self.votes.saturating_add(1);
+        if self.votes >= 3 && proposed != share && t >= self.changed + 30 {
+            self.changed = t;
+            self.votes = 0;
+            proposed
+        } else {
+            share
+        }
+    }
+}
+fn ratio(a: f64, b: f64) -> u8 {
+    if b > a * 1.25 + 5. {
+        20
+    } else if a > b * 1.25 + 5. {
+        80
+    } else {
+        50
+    }
+}
+#[test]
+fn ratios() {
+    assert_eq!(ratio(100., 100.), 50);
+    assert_eq!(ratio(100., 150.), 20);
+    assert_eq!(ratio(150., 100.), 80);
+    assert_eq!(weights(3, 2, Some((0, 20))), [20, 0, 80]);
+}
+#[test]
+fn windows() {
+    let q = VecDeque::from([(1, vec![None]), (9, vec![Some(20.)])]);
+    assert_eq!(summarize(&q, 0, 0).loss, 50.);
+    assert_eq!(summarize(&q, 0, 5).loss, 0.);
+}
