@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 bin=$PWD/target/release/grectl
 tmp=$(mktemp -d)
@@ -31,6 +31,7 @@ B(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c examples/foreign
 trap 'ip -n "$a" -j -d link; ip -n "$a" -j addr; ip -n "$a" -j route; ip netns exec "$a" nft list ruleset; cat "$tmp"/left/*.json || true' ERR
 set -x
 B apply
+A plan | python3 -c 'import sys,json; print(json.load(sys.stdin)["nft_batch_for_new_table"])' | ip netns exec "$a" nft -c -f -
 A apply
 A apply | grep false
 A diagnose

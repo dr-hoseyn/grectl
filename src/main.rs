@@ -196,7 +196,7 @@ fn execute() -> Result<()> {
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),
         "config reload" => {
             ensure!(
-                cfg == PathBuf::from(format!("/etc/grectl/{}.toml", c.name)),
+                cfg == Path::new(&format!("/etc/grectl/{}.toml", c.name)),
                 "use SIGHUP for custom paths"
             );
             command::run(
@@ -234,7 +234,7 @@ fn execute() -> Result<()> {
                 serde_json::from_slice(&fs::read(file(&c, "health")).context("no daemon report")?)?;
             let stale = now().saturating_sub(h.checked) > c.interval.unwrap_or(4) * 3 + 5;
             if op == "metrics" && !machine {
-                print!("{}grectl_stale {}\n", h.metrics(), u8::from(stale));
+                println!("{}grectl_stale {}", h.metrics(), u8::from(stale));
                 let info = inspect(&c)?;
                 for direction in ["rx", "tx"] {
                     for key in ["bytes", "packets", "errors", "dropped"] {

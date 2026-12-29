@@ -42,7 +42,7 @@ fn addr(c: &Config) -> Result<bool> {
     ensure!(
         list.len() == 1
             && list[0]["local"] == c.inner.to_string()
-            && list[0]["peer"] == c.peer.to_string()
+            && list[0]["address"] == c.peer.to_string()
             && list[0]["prefixlen"] == 32,
         "address conflict"
     );
