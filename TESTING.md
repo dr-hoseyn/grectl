@@ -1,5 +1,21 @@
 # Test and performance report
 
+## Release 0.5.0
+
+[Ubuntu 24.04 CI](https://github.com/dr-hoseyn/grectl/actions/runs/52607767589) exercised commit 922de60. The packaged installer was tested on both roles, including checksum rejection, repeat setup, menu startup, diagnostics, BBR, upgrade from simulated older state, loss of volatile links and firewall tables, service restart, restoration and removal. In the isolated installer test the opposite server is deliberately absent. Preflight reports no response and setup continues. This is a reboot simulation, not a physical power cycle.
+
+The isolated three-namespace lab ran 10,000 simultaneous TCP connections, verified two echoes per live connection, then applied netem delay/loss settings of 50 ms/1%, 100 ms/5%, 150 ms/10%, 200 ms/15% and 300 ms/20%. Each impairment used 40 probes. Actual loss varies by sample. Tests also covered service translation, MTU reduction, MSS counters, one-way output loss, quality selection, a second backup, recovery and protection of manual changes. Run `sudo bash tests/netns.sh load` after building on a disposable Linux VM. The stress generator is restricted by its fixed lab addresses and topology.
+
+### Two-host trial
+
+The ten-minute test used two dedicated test interfaces on each host and an isolated client network namespace. A temporary firewall restricted ingress to the test client. Every five seconds the client opened a fresh TCP connection and sent a UDP request through port forwarding, verifying a 96-byte echo per protocol with a two-second socket timeout. The same daemon binary as the published package ran on both hosts. The setup wizard and host tuning were tested separately in CI. The trial measures availability and resident memory over the observed interval. It does not establish a bandwidth guarantee or prove absence of memory leaks.
+
+During a shorter interval within the same test, direct UDP echoes to the two inner service addresses succeeded 229/240 times on primary and 228/240 on backup with a one-second timeout. These omit the ingress port-forward rule. ICMP echo from ingress over GRE returned 344/360 replies on IPv4 (101.11 ms mean RTT) and 343/360 on IPv6 (97.58 ms). Reverse ICMP returned 343/360 and 341/360 respectively. The tests sample different intervals and protocols. They cannot isolate the cause of the loss. A later direct ICMP sample on the public addresses, outside GRE, returned 184/200 replies on IPv4 and 138/200 on IPv6. Public ICMP can also be affected by filtering or rate limits. This sample does not imply a corresponding throughput loss.
+
+Each test host ran for ten minutes. The service started and stopped approximately five seconds before the ingress. While both were up, 119/119 TCP and 111/119 UDP checks succeeded (eight UDP timeouts). At the service stop timestamp the last client round received connection refused on both protocols. Including that round gives 119/120 and 111/120. The temporary test wrappers reported exit 1 on scheduled termination. Both daemons recorded a single startup and orderly shutdown, and cleanup was verified. No performance guarantee follows from this short sample.
+
+Ingress switched to IPv6 once for quality and returned to IPv4 once. All 39 periodic snapshots on each host showed healthy status, though transient suspect events were visible between samples. Sampled resident memory was 1460-1496 KiB on ingress and 1492-1516 KiB on the service host. No production service was installed.
+
 ## Release 0.4.0
 
 [Ubuntu 24.04 verification](https://github.com/dr-hoseyn/grectl/actions/runs/52601655666) tested commit 82e2b42. A shared Linux runner with 4 logical CPUs hosted three isolated network namespaces. The ingress and service shared the same kernel. These short measurements cannot predict international throughput or sustained performance.

@@ -1,6 +1,6 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.4.0)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.5.0)
 
 ## One command per server
 
@@ -10,16 +10,16 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 For an existing packaged installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup upgrade)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup upgrade)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
@@ -30,7 +30,15 @@ Enter the **other** server's primary IPv4 and optional backup IPv4 or IPv6 on ea
 bash setup.sh iran --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8::1 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100 --print
 ```
 
-## Backup path
+## Managing a packaged installation
+
+Run `sudo grectl menu` to manage ports, backup addresses, performance, restart, restore, update or uninstall. `sudo grectl doctor` shows recent logs, routing, firewall and network interface diagnostics. The installer tests GRE before configuring a new tunnel. An unanswered peer gives a warning so the first host can be installed independently.
+
+Menu edits require a healthy starting tunnel. A failed trial restores the previous file and restarts the manager. The 25-second check includes the sampled TCP destination if enabled. UDP checks are passive. Test each service after edits. Backup topology changes recreate the managed links and require matching addresses on both hosts. Port edits reload in place. Keep an independent backup of custom files, because the menu serializes TOML without comments. Updates use the GitHub release asset digest.
+
+## Backup paths
+
+Pass one to eight ordered addresses as a comma-separated `--backup` argument. For example, `--backup 198.51.100.3,2001:db8::2` uses IPv4 and IPv6. Optionally pass a matching ordered list to `--backup-local`. Each host must use the same path order. The wizard assigns 10.77.N.1 and 10.77.N.2 on backup N, numbered from 1 through 8. Reserve devices gre1_b and gre1_2 through gre1_8. Existing `[backup]` remains the first backup. For each additional path append a `[[backups]]` block with equivalent fields.
 
 The optional secondary tunnel uses GRE over IPv4 or ip6gre over IPv6, with IPv4 inside both. Each end needs an address in the selected family. The service stays on 10.77.0.2. It sees 10.77.1.1 on backup. This is path redundancy between the same two hosts. It does not duplicate the service on another machine or move static routes. Configure both sides together. Example on ingress, reversing local/remote and inner/peer on the other host:
 
@@ -42,16 +50,18 @@ inner = "10.77.1.1"
 peer = "10.77.1.2"
 ```
 
-In run mode the ingress checks both paths in parallel. Three consecutive misses by default and a responding alternate path trigger emergency switching, even during cooldown. For slower degradation the manager scores the latest 12 samples using mean RTT in ms + twice the mean absolute change between successful RTTs + 5 per percentage point of loss. Switching requires at least eight samples on each path, three consecutive wins, no higher loss and a score improvement above both 25% and 15 points. After a switch, quality decisions pause for 30 seconds. Primary can win again within 5% plus two points of the backup score.
+In run mode the ingress checks all configured paths in parallel. Three consecutive misses by default and a responding alternate path trigger emergency switching, even during cooldown. For slower degradation the manager scores the latest 12 samples using mean RTT in ms + twice the mean absolute change between successful RTTs + 5 per percentage point of loss. For routing, an isolated miss receives a reduced weight of 0.5 per percentage point. Raw loss remains visible. Switching requires at least eight samples on each path, three consecutive wins, no higher loss and a score improvement above both 25% and 15 points. After a switch, quality decisions pause for 30 seconds. Primary can win again within 5% plus two points of the backup score.
 
-Only new forwarded flows switch. Existing TCP sessions may need to reconnect and UDP flows may retain a NAT mapping until timeout. Allow GRE on both paths and ICMP between both inner pairs. Adding or removing backup settings requires removing the old instance with its original config first. Reserve the secondary device name ending in `_b`.
+Only new forwarded flows switch. Existing TCP sessions may need to reconnect and UDP flows may retain a NAT mapping until timeout. Allow GRE on both paths and ICMP between both inner pairs. Use the packaged menu for backup changes or remove the instance using its original config before reapplying.
+
+The controller learns a per-path mean RTT for each UTC hour with exponential smoothing. It saves the averages every five minutes and uses them as a small score adjustment (at most 2.5 points per path). Three markedly slower probes trigger a warning. Failed probes with rising receive counters suggest possible asymmetric loss or ICMP filtering. Neither symptom proves a specific cause.
 
 ## Automatic monitoring
 
 - Run `sudo grectl dashboard` for rates, RTT, jitter, loss, MTU, drops, host CPU and process memory. The first frame has no rate history. Use `sudo grectl profile` for JSON, `sudo grectl metrics` for Prometheus and `sudo grectl health` for the latest report. Health exit status measures tunnel reachability. Inspect `service.ok` separately.
 - A default 4-second probe interval becomes 2 seconds during failure or high variation and 5 seconds on a stable path. Route Netlink events trigger early checks. Periodic audits run every 20 seconds, or every 4 seconds without Netlink. Configuration changes still use iproute2 and nftables.
 - DF probes start at the local MTU budget. Two failed large probes with small packets still succeeding trigger a search for a smaller working size. After five minutes grectl briefly tests the ceiling again and rolls back on failure. Set a top-level `mtu` to disable discovery. Forwarded TCP handshakes use route-based MSS clamping.
-- Ingress tries one configured destination TCP port per round, rotating at intervals of at least 15 seconds. The handshake sends no application data but may appear in service logs. Set top-level `service_checks = false` for sensitive or single-client services. UDP uses passive translated reply counters that reset on table replacement. Silence is inconclusive. Service checks alone never trigger failover.
+- Ingress tries one configured destination TCP port per round, normally rotating at intervals of at least 15 seconds. The handshake sends no application data but may appear in service logs. Set top-level `service_checks = false` for sensitive or single-client services. UDP uses passive translated reply counters that reset on table replacement. Silence is inconclusive. A recent successful TCP check can favor an alternate when the active path failed the same destination check. A differing TCP result triggers a separate test on the same port after at least three seconds. Switching on service health requires the second failure, an available alternative and three qualifying monitor cycles. Check `service_paths` and `active` in the health report.
 - At 80% conntrack utilization the profile warns. At 90% it pauses optional TCP checks. The auto tuner can raise the host limit once when it equals the bucket count and usage reaches 80%. Growth is capped at 25%, budgeting 1 KiB per entry within 2% of effective RAM. No session flushing or timeout changes. This limit can affect other services. An existing limit equal to the bucket count is indistinguishable from a default. Use the balanced profile to disable this adjustment.
 
 ## Architecture
@@ -60,7 +70,7 @@ Only new forwarded flows switch. Existing TCP sessions may need to reconnect and
 
 Rust control plane for point-to-point Linux GRE over IPv4. The kernel handles GRE and connection tracking. The ingress host forwards only selected TCP and UDP ports to the service on the other end.
 
-**Experimental.** Validate in an isolated lab before deployment. No real WAN path or sustained throughput is certified. GRE has no authentication or confidentiality. A GRE key is a selector. Use an authenticated, encrypted underlay or appropriate end-to-end protection for sensitive traffic.
+**Experimental.** Validate in an isolated lab before deployment. The test report describes the measured paths and their limitations. GRE has no authentication or confidentiality. A GRE key is a selector. Use an authenticated, encrypted underlay or appropriate end-to-end protection for sensitive traffic.
 
 ## Traffic path
 

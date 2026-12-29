@@ -11,7 +11,7 @@ sudo grectl-tune status
 
 | Setup flag | Default TCP algorithm | TCP buffer ceilings | GRE receive processing |
 |---|---|---|---|
-| `--profile auto` (default) | BBR when available | Scale with CPU and RAM limits | Preserve originals |
+| `--profile auto` (default) | BBR when available | Scale with CPU, memory and traffic | Adapt under pressure |
 | `--profile balanced` | BBR when available | Preserve originals | Preserve originals |
 | `--profile throughput` | BBR when available | Raise based on RAM | Enable eligible RPS on 2+ available logical CPUs |
 
@@ -29,8 +29,8 @@ Choose one of these commands. The second argument controls BBR. The helper loads
 
 - These TCP defaults apply host-wide in the current network namespace. A local TCP sender uses congestion control. GRE forwarding and UDP do not become BBR connections. Existing sockets and listening services can retain old defaults. Check a fresh application connection with `ss -tin`. Schedule any required listener restart separately.
 - The installer first checks the active algorithms and tries tcp_bbr. If the module is missing it searches configured APT repositories for packages matching the running kernel. It inspects the package contents before installation, including the module's release path. It can reinstall an already installed kernel image package at the same version to restore missing files. It does not select a new kernel or reboot the host. A container, a restricted VPS, a kernel compiled without BBR or an unavailable package can prevent activation. Inspect warnings and verify with `sysctl net.ipv4.tcp_congestion_control`.
-- Auto checks its own CPU affinity, CPU quota, total RAM and visible cgroup v1/v2 limits including parent slices. The systemd timer rechecks every five minutes. It measures resource budgets, not transient load or available bandwidth. It cannot see limits hidden by a hypervisor. The helper uses the smaller target allowed by each column below. Only the maximum fields of tcp_rmem and tcp_wmem are adjusted. Throughput follows the memory column subject to the same minimum CPU requirement. These are starting points for testing. Monitor memory pressure under load. Existing larger limits and minimum/default fields stay intact.
-- Receive Packet Steering (RPS) uses the allowed CPU affinity mask on managed single-queue gre1 and gre1_b interfaces when their mask is otherwise zero. It skips existing custom masks. NIC hardware queues, qdiscs, IRQ affinity, CPU isolation and unrelated interfaces are untouched. Cross-CPU work can reduce throughput or raise latency. After a kernel link recreation reapply the profile if necessary.
+- Auto checks its own CPU affinity, CPU quota, total RAM and visible cgroup v1/v2 limits including parent slices. The systemd timer rechecks every minute. It also samples managed GRE packet and drop counters. It cannot see limits hidden by a hypervisor. The helper uses the smaller target allowed by each column below. Only the maximum fields of tcp_rmem and tcp_wmem are adjusted. Throughput follows the memory column subject to the same minimum CPU requirement. These are starting points for testing. Monitor memory pressure under load. Existing larger limits and minimum/default fields stay intact.
+- Receive Packet Steering (RPS) uses the allowed CPU affinity mask on managed single-queue gre1 and backup interfaces when their mask is otherwise zero. It skips existing custom masks. NIC hardware queues, qdiscs, IRQ affinity, CPU isolation and unrelated interfaces are untouched. Cross-CPU work can reduce throughput or raise latency. After a kernel link recreation reapply the profile if necessary.
 - Run `sudo grectl-tune restore` to restore tracked values that still match the helper's changes and clear the boot profile. This leaves packages and kernel modules installed. The packaged uninstall script restores settings before removing the helper. Operator changes detected during restoration are preserved.
 
 ## Automatic buffer targets
@@ -44,9 +44,13 @@ Choose one of these commands. The second argument controls BBR. The helper loads
 
 For example, eight CPUs with 4 GiB yields 16 MiB. A two-CPU quota with 16 GiB yields 8 MiB. No buffer is preallocated by the helper. Existing larger ceilings stay in place. If the allocation shrinks, previously raised values can be lowered to the new target or restored to the original ceiling. Inspect the timer with `systemctl status grectl-refresh.timer`.
 
+## Load feedback
+
+In auto mode an average of at least 20,000 received packets/s or at least ten new drops in a sample interval triggers the higher target. Two quiet intervals release it. With at least two effective CPUs and 2 GiB the helper can enable supported GRO/GSO, set an unused RPS mask and increase a default 1000-packet GRE queue to 1500 or 2048. Throughput mode requests this continuously when applied. Device changes are tracked by boot and interface index. The helper does not adjust physical NIC offloads. When busy with at least four effective CPUs and 4 GiB, the auto buffer target can grow by up to 8 MiB, capped at 40 MiB. Check the journal for driver restrictions.
+
 ## Connection tracking
 
-The auto profile checks the host conntrack table when applied and at each five-minute refresh. If usage reaches 80% and the current limit matches the bucket count, grectl may make one increase of up to 25%. A conservative sizing estimate limits the new entry count to 2% of effective RAM at 1 KiB per entry. This heuristic cannot guarantee actual memory usage. The helper skips unknown or larger limits and keeps its increase until profile change, restore or reboot. An operator change after tuning takes precedence. Choose balanced if you manage these limits separately. See `sudo grectl profile` for current count, limit, percentage and alerts.
+The auto profile checks the host conntrack table when applied and at each one-minute refresh. If usage reaches 80% and the current limit matches the bucket count, grectl may make one increase of up to 25%. A conservative sizing estimate limits the new entry count to 2% of effective RAM at 1 KiB per entry. This heuristic cannot guarantee actual memory usage. The helper skips unknown or larger limits and keeps its increase until profile change, restore or reboot. An operator change after tuning takes precedence. Choose balanced if you manage these limits separately. See `sudo grectl profile` for current count, limit, percentage and alerts.
 
 ## Measure before selecting throughput
 

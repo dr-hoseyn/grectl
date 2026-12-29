@@ -14,15 +14,27 @@ sudo grectl-setup tune
 
 BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دارد. روی UDP و ترافیکی که فقط از سرور عبور می‌کند اثر مستقیم ندارد. ممکن است سرویس مقصد برای استفاده از الگوریتم جدید نیاز به راه‌اندازی مجدد داشته باشد.
 
-حالت پیش‌فرض `auto` هر پنج دقیقه تعداد پردازنده‌های مجاز، سهم CPU و محدودیت حافظه را بررسی می‌کند. براساس منبع محدودتر، سقف بافر TCP را در صورت نیاز به ۸، ۱۶ یا ۳۲ مگابایت می‌رساند. در منابع خیلی کم تنظیم قبلی حفظ می‌شود. در سرور ۸ هسته‌ای با ۴ گیگابایت حافظه هدف ۱۶ مگابایت است. برای فعال‌کردن پخش پردازش دریافت بین هسته‌ها روی تونل تک‌صفی گزینهٔ `--profile throughput` را به فرمان نصب اضافه کنید. گزینهٔ `--profile balanced` فقط BBR را تنظیم می‌کند. برای صرف‌نظر از نصب BBR از `--no-bbr` استفاده کنید.
+حالت پیش‌فرض `auto` هر دقیقه تعداد پردازنده‌های مجاز، سهم CPU و محدودیت حافظه را بررسی می‌کند. براساس منبع محدودتر، سقف بافر TCP را در صورت نیاز به ۸، ۱۶ یا ۳۲ مگابایت می‌رساند. در منابع خیلی کم تنظیم قبلی حفظ می‌شود. در سرور ۸ هسته‌ای با ۴ گیگابایت حافظه هدف ۱۶ مگابایت است. برای فعال‌کردن پخش پردازش دریافت بین هسته‌ها روی تونل تک‌صفی گزینهٔ `--profile throughput` را به فرمان نصب اضافه کنید. گزینهٔ `--profile balanced` فقط BBR را تنظیم می‌کند. برای صرف‌نظر از نصب BBR از `--no-bbr` استفاده کنید.
 
 با `sudo grectl-tune status` وضعیت را ببینید. دستور `sudo grectl-tune restore` تنظیمات قبلی را بازمی‌گرداند و پروفایل بوت را لغو می‌کند. بسته‌های نصب‌شده باقی می‌مانند.
 
 [جزئیات پروفایل‌ها و روش مقایسه](PERFORMANCE.md)
 
-دستور هر سمت یک بستهٔ ثابت Debian را از [نسخهٔ ۰٫۴٫۰](https://github.com/dr-hoseyn/grectl/releases/tag/v0.4.0) دانلود می‌کند، مقدار SHA-256 را قبل از نصب بررسی می‌کند و مشخصات بسته را نشان می‌دهد. سپس APT بسته و وابستگی‌ها را نصب می‌کند و دستیار محلی `grectl-setup` اجرا می‌شود. هیچ اسکریپت دانلودی مستقیماً به پوسته ارسال نمی‌شود. اگر سازمان شما دانلود یا نصب را محدود کرده، از روش تأییدشدهٔ مدیر سیستم استفاده کنید.
+دستور هر سمت یک بستهٔ ثابت Debian را از [نسخهٔ ۰٫۵٫۰](https://github.com/dr-hoseyn/grectl/releases/tag/v0.5.0) دانلود می‌کند، مقدار SHA-256 را قبل از نصب بررسی می‌کند و مشخصات بسته را نشان می‌دهد. سپس APT بسته و وابستگی‌ها را نصب می‌کند و دستیار محلی `grectl-setup` اجرا می‌شود. هیچ اسکریپت دانلودی مستقیماً به پوسته ارسال نمی‌شود. اگر سازمان شما دانلود یا نصب را محدود کرده، از روش تأییدشدهٔ مدیر سیستم استفاده کنید.
 
 برای اجرای بدون پرسش، گزینه‌های نمونهٔ پایین صفحه را در همان دستور اصلی بلافاصله بعد از نام نقش و قبل از پرانتز پایانی قرار دهید. برای دیدن تنظیمات قبل از اعمال، `--print` را در همان محل اضافه کنید. در این صورت بسته نصب می‌شود اما شبکه تغییر نمی‌کند. بعد از بررسی، فقط دستور محلی را بدون `--print` اجرا کنید.
+
+## امکانات نسخهٔ ۰٫۵
+
+نصب بسته‌ای روی هر سرور با یک دستور انجام می‌شود. در حالت بدون پرسش باید آدرس سمت مقابل و پورت‌های سرویس را در خود دستور وارد کنید. نصب‌کننده پیش از ایجاد تونل، مسیر GRE را آزمایش می‌کند. اگر هنوز سمت دیگر نصب نشده باشد، هشدار عدم پاسخ طبیعی است.
+
+برای چند بکاپ، حداکثر هشت آدرس را به ترتیب یکسان روی هر دو سرور بنویسید. نمونهٔ سمت ایران `--backup 198.51.100.3,2001:db8::2` است. در صورت نیاز `--backup-local` هم فهرست هم‌اندازه می‌پذیرد. برای بکاپ شمارهٔ N آدرس‌های داخلی `10.77.N.1` و `10.77.N.2` باید آزاد باشند. سرویس خارج باید اتصال از همهٔ مبدأهای داخلی ایران را بپذیرد.
+
+- با `sudo grectl menu` پورت‌ها، بکاپ‌ها، پروفایل، به‌روزرسانی و حذف را مدیریت کنید. منو برای نصب بسته‌ای gre1 است. تغییر پورت‌ها با بارگذاری مجدد انجام می‌شود. تغییر بکاپ‌ها لینک‌ها را بازسازی می‌کند و ممکن است ارتباط‌ها قطع شوند. ابتدا خارج و بعد ایران را تغییر دهید.
+- منو پیش از تغییر از تنظیمات سالم نسخه می‌گیرد و در صورت شکست بررسی ۲۵ ثانیه‌ای آن را برمی‌گرداند. این بررسی شامل مسیر و یک مقصد TCP نمونه است. هر سرویس را جداگانه تست کنید. توضیحات داخل فایل TOML در ویرایش منو حفظ نمی‌شوند.
+- با `sudo grectl doctor` مسیرها، سلامت سرویس، خطاهای رابط شبکه، فایروال و گزارش اخیر را بررسی کنید. قبل از اشتراک‌گذاری خروجی، آدرس‌ها و اطلاعات حساس را حذف کنید.
+- در گزارش سلامت، `active` برای مسیر اصلی صفر است و برای بکاپ‌ها شمارهٔ مسیر را نشان می‌دهد. اگر اتصال TCP روی مسیر فعلی ناموفق و روی مسیر دیگر موفق باشد، برنامه همان پورت را پس از دست‌کم سه ثانیه دوباره امتحان می‌کند. تغییر مسیر صرفاً به دلیل خرابی سرویس نیاز به تأیید دوم دارد. میانگین تأخیر هر ساعت UTC هر پنج دقیقه ذخیره می‌شود. کندی متوالی و احتمال اختلال یک‌طرفه هشدار دارند. فیلتر شدن پینگ هم می‌تواند هشدار مشابه ایجاد کند.
+- در حالت خودکار، برنامه زیر بار بالا می‌تواند RPS و GRO و GSO را روی رابط تک‌صفی تونل تنظیم کند و طول صف و سقف بافرها را افزایش دهد. دو دورهٔ آرام باعث بازگشت از تنظیمات بار بالا می‌شود. جزئیات سخت‌افزاری کارت شبکهٔ اصلی فقط بررسی می‌شوند.
 
 ## قبل از شروع
 
@@ -34,7 +46,7 @@ BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دار
 ## ۱. سرور خارج
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 ```
 
 آدرس اصلی **ایران** و در صورت تمایل آدرس بکاپ **ایران** را وارد کنید. برای صرف‌نظر از بکاپ، ورودی دوم را خالی بگذارید. تا پیش از نصب سمت دیگر، خطای دسترسی به همتا طبیعی است.
@@ -42,7 +54,7 @@ BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دار
 ## ۲. سرور ایران
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 آدرس اصلی **خارج**، آدرس بکاپ **خارج** و قواعد انتقال پورت را وارد کنید. نمونهٔ زیر TCP پورت ۴۴۳ را به ۸۴۴۳ و بازهٔ ۸۰۰۰ تا ۸۱۰۰ را برای هر دو پروتکل با همان شماره‌ها منتقل می‌کند.
@@ -59,9 +71,9 @@ tcp:443:8443,both:8000-8100
 
 ```bash
 # خارج
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign --peer 192.0.2.1 --backup 2001:db8::1)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign --peer 192.0.2.1 --backup 2001:db8::1)
 # ایران
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran --peer 198.51.100.2 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran --peer 198.51.100.2 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100)
 ```
 
 برای بکاپ IPv4، دو آدرس بکاپ را با IPv4 جایگزین کنید. اگر فقط خارج یک IPv4 دوم دارد، در دستور خارج همان IP اصلی ایران را برای `--backup` و IP دوم خارج را برای `--backup-local` تعیین کنید. در ایران IP دوم خارج را به `--backup` بدهید. برای نصب بدون بکاپ گزینهٔ `--backup` را از هر دو دستور حذف کنید. برای پیش‌نمایش، `--print` را اضافه کنید. پیش‌نمایش فایل را نمی‌نویسد و به Python 3 و iproute2 نیاز دارد.
@@ -96,10 +108,10 @@ sudo grectl metrics
 
 ## تغییر، ارتقا و حذف
 
-برای ارتقای نصب بسته‌ای ۰٫۳، دستور زیر را روی هر دو سرور اجرا کنید. تنظیمات قبلی حفظ و سرویس مدیریت تونل دوباره اجرا می‌شود.
+برای ارتقای نصب بسته‌ای ۰٫۳ یا ۰٫۴، دستور زیر را روی هر دو سرور اجرا کنید. تنظیمات قبلی حفظ و سرویس مدیریت تونل دوباره اجرا می‌شود.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup upgrade)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.5.0/grectl_0.5.0_amd64.deb -o grectl.deb; echo 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup upgrade)
 ```
 
 فایل تنظیمات در `/etc/grectl/gre1.toml` قرار دارد. اجرای دوبارهٔ نصب‌کننده با تنظیمات متفاوت متوقف می‌شود. برای تغییر پورت‌ها، ابتدا `sudo grectl config backup` بزنید، فایل را ویرایش کنید و سپس `sudo grectl config validate && sudo grectl config reload` را اجرا کنید. نتیجه را در گزارش سرویس ببینید.
