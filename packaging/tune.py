@@ -39,7 +39,7 @@ def mask(cpus):
 
 
 def normalized(path, value):
-    if path.name == "rps_cpus":
+    if path.name in ("rps_cpus", "xps_cpus"):
         return hex(int(value.replace(",", ""), 16))
     return " ".join(value.split())
 
@@ -111,6 +111,32 @@ def queues():
                 yield rx[0] / "rps_cpus"
         except OSError:
             continue
+
+
+def transmit_targets(state, cpus, base=DEV):
+    targets = {}
+    if len(cpus) < 2:
+        return targets
+    for name in ("gre1", "gre1_b", *(f"gre1_{i}" for i in range(2, 9))):
+        dev = base / name
+        try:
+            if read(dev / "ifalias") != "grectl:" + name:
+                continue
+            queues_tx = sorted((dev / "queues").glob("tx-*/xps_cpus"))
+            if not 2 <= len(queues_tx) <= len(cpus):
+                continue
+            # Only claim a complete set of unused masks.
+            for path in queues_tx:
+                old = state.get(str(path))
+                expected = old["set"] if old else "0"
+                if (old and index(path) != old["index"]) or normalized(path, read(path)) != normalized(path, expected):
+                    break
+            else:
+                for i, path in enumerate(queues_tx):
+                    targets[str(path)] = mask(cpus[i::len(queues_tx)])
+        except (ValueError, OSError):
+            continue
+    return targets
 
 
 def pressure(prev, current, seconds):
@@ -339,7 +365,7 @@ def update(state, key, target):
         old = None
     if normalized(path, current) == normalized(path, target):
         return
-    if not old and path.name == "rps_cpus" and normalized(path, current) != "0x0":
+    if not old and path.name in ("rps_cpus", "xps_cpus") and normalized(path, current) != "0x0":
         print("Preserving existing RPS:", key)
         return
     state[key] = {
@@ -363,7 +389,7 @@ def update(state, key, target):
 
 
 def index(path):
-    if path.name == "rps_cpus":
+    if path.name in ("rps_cpus", "xps_cpus"):
         return read(path.parents[2] / "ifindex")
     return None
 
@@ -515,6 +541,8 @@ def apply(profile, bbr, state, refresh=False):
     desired = conntrack_target(state, ram) if profile == "auto" else {}
     if profile == "auto":
         desired.update(udp_limits(state, ram, udp_pressure))
+    if capacity >= 2 and ram >= 2048 and (profile == "throughput" or (profile == "auto" and busy)):
+        desired.update(transmit_targets(state, steer(cpus, loads)))
     if refresh:
         if str(CC) in state:
             desired[str(CC)] = state[str(CC)]["set"]

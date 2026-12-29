@@ -331,6 +331,7 @@ def verify_service(version, prior):
     started = int(time.time())
     call("systemctl", "daemon-reload")
     call("systemctl", "restart", unit)
+    call("systemctl", "try-restart", "grectl-refresh.timer")
     for _ in range(35):
         time.sleep(1)
         try:

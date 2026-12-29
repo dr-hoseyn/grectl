@@ -75,7 +75,7 @@ if [[ $role == remove ]]; then
   fi
  fi
  if cmp -s "$record" "$config"; then rm -f "$config"; else echo "Preserved modified $config"; fi
- rm -f "$record" /var/lib/grectl/gre1.health /var/lib/grectl/gre1.hours /var/lib/grectl/gre1.good /var/lib/grectl/gre1.capacity
+ rm -f "$record" /var/lib/grectl/gre1.health /var/lib/grectl/gre1.hours /var/lib/grectl/gre1.good /var/lib/grectl/gre1.capacity /var/lib/grectl/gre1.attempt
  exit 0
 fi
 setup_performance(){

@@ -57,6 +57,7 @@ def accept(s, peer, seconds):
 
 
 def send(s):
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 262144)
     end = clock() + 1.25
     n = 0
     while clock() < end and n < LIMIT:
@@ -105,7 +106,7 @@ def respond(paths):
                 return
             token = os.urandom(16)
             ctl.sendall(token)
-            ctl.settimeout(8)
+            ctl.settimeout(10)
             # One request per path and transport, selected only from local config.
             for i, p in enumerate(paths):
                 for direct, key, cc in trials(i):
@@ -143,7 +144,7 @@ def measure(paths):
                                   (paths[0]["inner"], 0)) as ctl:
         ctl.sendall(b"GRE07")
         token = exact(ctl, 16)
-        ctl.settimeout(8)
+        ctl.settimeout(10)
         for i, p in enumerate(paths):
             row = {k: p[k] for k in ("remote", "local", "peer", "inner")}
             for direct, key, cc in trials(i):
@@ -186,6 +187,10 @@ def main(config, root, manual=False):
             distress = any(health.get("adaptive", {}).get("congested", [])) or health.get("warnings")
             if 0 <= age < (1800 if distress else 21600):
                 return
+        last = out.with_suffix(".attempt")
+        if last.exists() and 0 <= time.time()-last.stat().st_mtime < 300:
+            return
+        last.touch()
         time.sleep(3)
     rows = measure(paths)
     if any("gre" in r for r in rows):

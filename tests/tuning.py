@@ -17,6 +17,20 @@ spec.loader.exec_module(t)
 
 
 class Tests(unittest.TestCase):
+    def test_transmit(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            dev = base / "gre1"
+            dev.mkdir()
+            (dev / "ifalias").write_text("grectl:gre1")
+            for i in range(2):
+                path = dev / "queues" / f"tx-{i}" / "xps_cpus"
+                path.parent.mkdir(parents=True)
+                path.write_text("0")
+            self.assertEqual(list(t.transmit_targets({}, list(range(4)), base).values()), ["00000005","0000000a"])
+            path.write_text("1")
+            self.assertEqual(t.transmit_targets({}, list(range(4)), base), {})
+
     def test_trial(self):
         for rate, action in [(80, "reverted gro"), (110, "kept gro")]:
             rec = {"manual": [], "owned": {}}

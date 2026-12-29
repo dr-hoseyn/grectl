@@ -48,6 +48,11 @@ impl Survey {
     pub fn alerts(&self, i: usize) -> Vec<String> {
         let mut out = vec![];
         if let Some(p) = self.paths.get(i) {
+            if let (Some(b), Some(c)) = (p.bbr, p.cubic) {
+                if b[0] * b[1] < 0.64 * c[0] * c[1] {
+                    out.push("bbr_sample_below_cubic".into())
+                }
+            }
             if let Some(g) = p.gre {
                 if g[0].max(g[1]) > 5. * g[0].min(g[1]) {
                     out.push("asymmetric_sample".into())
@@ -81,7 +86,14 @@ pub fn cost(h: &Health, k: usize, base: f64) -> f64 {
     let stable = h.adaptive.windows.get(k).map_or(q.loss_pct, |w| w[2].loss);
     let delay = q.rtt_ms.unwrap_or(base);
     let loss = q.loss_pct;
-    let signal = 40. * (1. - b / a.max(b))
+    let best = (0..s.paths.len())
+        .filter(|&j| {
+            h.quality.get(j).is_some_and(|q| q.loss_pct < 30.)
+                && h.service_paths.get(j) != Some(&Some(false))
+        })
+        .filter_map(|j| s.rate(j))
+        .fold(a, f64::max);
+    let signal = 40. * (1. - b / best.max(b))
         + 0.25 * loss
         + 0.15 * stable
         + 0.1 * delay.min(100.)
