@@ -25,6 +25,8 @@ jobs:
           sudo sh packaging/install.sh
           sudo systemd-analyze verify grectl@gre1.service
           sudo sh packaging/uninstall.sh
+          sudo modprobe ip6_gre || true
+          sudo bash tests/netns.sh backup
           sudo bash tests/netns.sh
           sudo bash tests/netns.sh compare
       - uses: actions/upload-artifact@v6

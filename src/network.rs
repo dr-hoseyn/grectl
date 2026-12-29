@@ -7,6 +7,8 @@ use std::{fs, path::Path};
 #[derive(Serialize, Deserialize)]
 pub struct State {
     pub cfg: Config,
+    #[serde(default)]
+    pub using_backup: bool,
     pub mtu: u32,
     pub snapshot: Value,
     pub rules: Option<String>,
@@ -61,7 +63,7 @@ fn rules(c: &Config) -> Result<Option<String>> {
 pub fn underlay(c: &Config) -> Result<(String, u32)> {
     let r = json(&[
         "-j",
-        "-4",
+        if c.local.is_ipv6() { "-6" } else { "-4" },
         "route",
         "get",
         &c.remote.to_string(),
@@ -211,8 +213,30 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     if let Some(s) = &old {
         check_config(s, c)?
     }
-    let (dev, under) = underlay(c)?;
-    let mtu = c.effective_mtu(under)?;
+    let using_backup = old.as_ref().is_some_and(|s| s.using_backup) && !c.forward.is_empty();
+    let fallback = || -> Result<(String, u32)> {
+        let (dev, mtu) = underlay(c)?;
+        Ok((dev, c.effective_mtu(mtu)?))
+    };
+    let (dev, mtu) = match fallback() {
+        Ok(pair) => pair,
+        Err(e)
+            if c.backup.is_some()
+                && old.is_some()
+                && link(&c.name)?.is_some()
+                && old.as_ref().is_some_and(|s| s.cfg == *c) =>
+        {
+            let s = old.as_ref().unwrap();
+            verify_link(&link(&c.name)?.context("missing device")?, s)?;
+            ensure!(
+                addr(c)? && rules(c)? == s.rules,
+                "external change while primary is offline: {e}"
+            );
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
+
     let existing = link(&c.name)?;
     let have_addr = if let Some(l) = &existing {
         let s = old
@@ -227,8 +251,8 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     if old.is_none() || existing.is_none() {
         ensure!(missing.len() == c.routes.len(), "refusing to adopt routes");
     }
-    let desired = !c.forward.is_empty();
-    if desired {
+    let desired = !c.forward.is_empty() || c.backup.is_some();
+    if !c.forward.is_empty() {
         ensure!(
             sysctl("ip_forward") == "1",
             "enable IPv4 forwarding on ingress host before applying"
@@ -268,6 +292,23 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
                 "link", "add", n, "type", "gre", "local", &local, "remote", &remote, "ttl", &ttl,
                 "tos", &tos,
             ];
+            if c.local.is_ipv6() {
+                args = vec![
+                    "link",
+                    "add",
+                    n,
+                    "type",
+                    "ip6gre",
+                    "local",
+                    &local,
+                    "remote",
+                    &remote,
+                    "hoplimit",
+                    &ttl,
+                    "encaplimit",
+                    "none",
+                ];
+            }
             if c.key.is_some() {
                 args.extend(["key", &key]);
             }
@@ -305,11 +346,11 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         );
         if edit {
             let previous = if let Some(s) = old.as_ref().filter(|_| before.is_some()) {
-                render(&s.cfg, desired)?
+                render_path(&s.cfg, desired, s.using_backup)?
             } else {
                 format!("delete table ip {}", table(c))
             };
-            nft(&render(c, before.is_some())?)?;
+            nft(&render_path(c, before.is_some(), using_backup)?)?;
             u.firewall = Some(previous);
         }
         let after = if desired {
@@ -321,6 +362,7 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
             path,
             &State {
                 cfg: c.clone(),
+                using_backup,
                 mtu,
                 snapshot,
                 rules: after,
@@ -335,6 +377,31 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         return Err(e);
     }
     Ok(true)
+}
+pub fn switch(c: &Config, path: &Path, backup: bool) -> Result<()> {
+    let mut s = state(path)?.context("no primary state")?;
+    ensure!(
+        c.backup.is_some() && !c.forward.is_empty() && s.cfg == *c,
+        "invalid failover context"
+    );
+    ensure!(
+        s.rules.is_some() && rules(c)? == s.rules,
+        "preserving modified firewall"
+    );
+    if s.using_backup == backup {
+        return Ok(());
+    }
+    let undo = render_path(c, true, s.using_backup)?;
+    nft(&render_path(c, true, backup)?)?;
+    s.using_backup = backup;
+    let result = (|| -> Result<()> {
+        s.rules = Some(rules(c)?.context("missing updated table")?);
+        save(path, &s)
+    })();
+    if result.is_err() {
+        nft(&undo)?;
+    }
+    result
 }
 pub fn delete(c: &Config, path: &Path) -> Result<()> {
     let Some(s) = state(path)? else {

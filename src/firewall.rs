@@ -7,12 +7,20 @@ pub fn table(c: &Config) -> String {
 }
 // A single nft transaction. Only the dedicated table may be replaced.
 pub fn render(c: &Config, replace: bool) -> Result<String> {
+    render_path(c, replace, false)
+}
+pub fn render_path(c: &Config, replace: bool, backup: bool) -> Result<String> {
     let t = table(c);
     let mut s = String::new();
     if replace {
         writeln!(s, "delete table ip {t}")?;
     }
     if c.forward.is_empty() {
+        if let Some(b) = c.secondary() {
+            writeln!(s, "create table ip {t}")?;
+            writeln!(s,"add chain ip {t} service {{ type nat hook prerouting priority dstnat - 1; policy accept; }}")?;
+            writeln!(s,"add rule ip {t} service iifname \"{}\" ip saddr {} ip daddr {} meta l4proto {{ tcp, udp }} dnat to {}",b.name,b.peer,b.inner,c.inner)?;
+        }
         return Ok(s);
     }
     writeln!(s, "create table ip {t}")?;
@@ -22,8 +30,14 @@ pub fn render(c: &Config, replace: bool) -> Result<String> {
         s,
         "add chain ip {t} guard {{ type filter hook forward priority - 1; policy accept; }}"
     )?;
-    let name = &c.name;
-    let peer = c.peer;
+    let second = c.secondary();
+    let path = if backup {
+        second.as_ref().unwrap_or(c)
+    } else {
+        c
+    };
+    let name = &path.name;
+    let peer = path.peer;
     let local = c.local;
     for m in c.mappings()? {
         let p = m.proto;
@@ -69,7 +83,7 @@ pub fn render(c: &Config, replace: bool) -> Result<String> {
         writeln!(
             s,
             "add rule ip {t} outgoing {flow} oifname \"{name}\" counter snat to {}",
-            c.inner
+            path.inner
         )?;
     }
     Ok(s)

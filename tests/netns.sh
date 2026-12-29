@@ -29,6 +29,10 @@ sed 's/^# routes/routes/' examples/iran.toml > "$tmp/a.toml"
 A(){ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" "$@"; }
 B(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c examples/foreign.toml "$@"; }
 trap 'ip -n "$a" -j -d link; ip -n "$a" -j addr; ip -n "$a" -j route; ip netns exec "$a" nft list ruleset; cat "$tmp"/left/*.json || true' ERR
+if [[ ${1:-} == backup ]]; then
+  source tests/backup.sh
+  exit 0
+fi
 if [[ ${1:-} == compare ]]; then
   source tests/compare.sh
   exit 0

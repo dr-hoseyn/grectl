@@ -42,4 +42,5 @@ else:
                     raise
                 print(kind, source, result, flush=True)
                 assert source != 443 or kind == socket.SOCK_STREAM
-                assert result == f"10.77.0.1:{dest}"
+                expected = sys.argv[2] if len(sys.argv) > 2 else "10.77.0.1"
+                assert result == f"{expected}:{dest}"

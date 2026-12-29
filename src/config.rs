@@ -1,14 +1,19 @@
 use anyhow::{ensure, Context, Result};
 use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
-use std::{fs, net::Ipv4Addr, path::Path};
+use std::{
+    fs,
+    net::{IpAddr, Ipv4Addr},
+    path::Path,
+};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub name: String,
-    pub local: Ipv4Addr,
-    pub remote: Ipv4Addr,
+    pub local: IpAddr,
+    pub remote: IpAddr,
+    pub backup: Option<Backup>,
     pub inner: Ipv4Addr,
     pub peer: Ipv4Addr,
     pub mtu: Option<u32>,
@@ -23,6 +28,14 @@ pub struct Config {
     pub management_ports: Vec<u16>,
     pub interval: Option<u64>,
     pub failures: Option<u32>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Backup {
+    pub local: IpAddr,
+    pub remote: IpAddr,
+    pub inner: Ipv4Addr,
+    pub peer: Ipv4Addr,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -63,7 +76,42 @@ impl Config {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
             "use gre followed by letters, digits or underscores, except gre0 (max 15)"
         );
-        let ips = [self.local, self.remote, self.inner, self.peer];
+        let (IpAddr::V4(l), IpAddr::V4(r)) = (self.local, self.remote) else {
+            anyhow::bail!("primary endpoints must be IPv4")
+        };
+        let mut ips = vec![l, r, self.inner, self.peer];
+        if let Some(b) = &self.backup {
+            ensure!(
+                self.name.len() <= 13,
+                "leave two characters for backup device"
+            );
+            ensure!(
+                b.local.is_ipv4() == b.remote.is_ipv4()
+                    && b.local != b.remote
+                    && (b.local, b.remote) != (self.local, self.remote),
+                "need distinct backup path with matching address families"
+            );
+            ips.extend([b.inner, b.peer]);
+            for ip in [b.local, b.remote] {
+                ensure!(
+                    !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast(),
+                    "invalid backup address"
+                );
+                match ip {
+                    IpAddr::V4(v) => ensure!(
+                        v.octets()[0] > 0
+                            && v.octets()[0] < 224
+                            && !ips[2..].contains(&v)
+                            && !self.routes.iter().any(|r| r.contains(&v)),
+                        "invalid backup IPv4"
+                    ),
+                    IpAddr::V6(v) => ensure!(
+                        !v.is_unicast_link_local() && v.to_ipv4_mapped().is_none(),
+                        "routable IPv6 required"
+                    ),
+                }
+            }
+        }
         for (i, a) in ips.iter().enumerate() {
             ensure!(
                 !ips[..i].contains(a)
@@ -90,10 +138,25 @@ impl Config {
         self.mappings()?;
         Ok(())
     }
+    pub fn secondary(&self) -> Option<Self> {
+        let b = self.backup.as_ref()?;
+        Some(Self {
+            name: format!("{}_b", self.name),
+            local: b.local,
+            remote: b.remote,
+            inner: b.inner,
+            peer: b.peer,
+            backup: None,
+            forward: vec![],
+            routes: vec![],
+            ..self.clone()
+        })
+    }
     pub fn effective_mtu(&self, underlay: u32) -> Result<u32> {
         let max = underlay
             .min(65535)
-            .saturating_sub(if self.key.is_some() { 28 } else { 24 });
+            .saturating_sub(if self.local.is_ipv6() { 44 } else { 24 })
+            .saturating_sub(if self.key.is_some() { 4 } else { 0 });
         let m = self.mtu.unwrap_or(max);
         ensure!(
             (576..=max).contains(&m),
@@ -161,6 +224,26 @@ mod tests {
         assert_eq!(c.effective_mtu(1492).unwrap(), 1464);
         c.mtu = Some(1476);
         assert!(c.effective_mtu(1500).is_err());
+    }
+    #[test]
+    fn backup_validation() {
+        let mut c = sample();
+        c.backup = Some(Backup {
+            local: "2001:db8::1".parse().unwrap(),
+            remote: "2001:db8::2".parse().unwrap(),
+            inner: "10.77.1.1".parse().unwrap(),
+            peer: "10.77.1.2".parse().unwrap(),
+        });
+        c.validate().unwrap();
+        let b = c.secondary().unwrap();
+        assert_eq!(b.effective_mtu(1500).unwrap(), 1456);
+        assert!(b.forward.is_empty());
+        c.backup.as_mut().unwrap().remote = c.remote;
+        assert!(c.validate().is_err());
+        c.backup.as_mut().unwrap().local = "192.0.2.3".parse().unwrap();
+        c.validate().unwrap();
+        c.backup.as_mut().unwrap().inner = c.inner;
+        assert!(c.validate().is_err());
     }
     #[test]
     fn invalid_ports() {

@@ -10,6 +10,10 @@ pub fn now() -> u64 {
 #[serde(default)]
 pub struct Health {
     pub started: u64,
+    pub using_backup: bool,
+    pub primary_rtt: Option<f64>,
+    pub backup_rtt: Option<f64>,
+    pub backup_error: Option<String>,
     pub checked: u64,
     pub attempts: u64,
     pub lost: u64,
@@ -45,6 +49,7 @@ impl Health {
         let mut s = String::new();
         for (k, v) in [
             ("probe_success", u64::from(self.state == "healthy")),
+            ("using_backup", u64::from(self.using_backup)),
             ("probes_total", self.attempts),
             ("lost_total", self.lost),
             ("recoveries_total", self.recoveries),

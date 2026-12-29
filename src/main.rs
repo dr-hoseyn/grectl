@@ -52,6 +52,82 @@ fn lock(c: &Config) -> Result<fs::File> {
         .context("another grectl writer holds this tunnel")?;
     Ok(f)
 }
+fn reconcile_pair(c: &Config, path: &Path) -> Result<bool> {
+    let mut changed = reconcile(c, path)?;
+    if let Some(b) = c.secondary() {
+        changed |= reconcile(&b, &file(&b, "json"))?;
+    }
+    Ok(changed)
+}
+#[derive(Default)]
+struct PathMonitor {
+    bad: u32,
+    good: u32,
+}
+impl PathMonitor {
+    fn choose(&mut self, active: bool, primary: bool, backup: bool, threshold: u32) -> bool {
+        if primary {
+            self.good = self.good.saturating_add(1);
+            self.bad = 0
+        } else {
+            self.bad = self.bad.saturating_add(1);
+            self.good = 0
+        }
+        if active {
+            !(self.good >= threshold || (primary && !backup))
+        } else {
+            self.bad >= threshold && backup
+        }
+    }
+    fn tick(&mut self, c: &Config, path: &Path, h: &mut Health) -> Result<()> {
+        let primary = probe(c, None).ok();
+        h.primary_rtt = primary;
+        let threshold = c.failures.unwrap_or(3);
+        if let Some(b) = c.secondary() {
+            h.backup_rtt = if h.backup_error.is_none() {
+                probe(&b, None).ok()
+            } else {
+                None
+            };
+            if !c.forward.is_empty() {
+                h.using_backup = state(path)?.context("missing state")?.using_backup;
+                let next = self.choose(
+                    h.using_backup,
+                    primary.is_some(),
+                    h.backup_rtt.is_some(),
+                    threshold,
+                );
+                if next != h.using_backup {
+                    switch(c, path, next)?;
+                    h.using_backup = next;
+                    event("path_changed", if next { "backup" } else { "primary" });
+                }
+            }
+        }
+        h.observe(
+            if h.using_backup {
+                h.backup_rtt
+            } else {
+                primary
+            },
+            threshold,
+        );
+        Ok(())
+    }
+}
+#[test]
+fn failover_requires_healthy_alternative() {
+    let mut m = PathMonitor::default();
+    for _ in 0..2 {
+        assert!(!m.choose(false, false, true, 3))
+    }
+    assert!(!m.choose(false, false, false, 3));
+    assert!(m.choose(false, false, true, 3));
+    for _ in 0..2 {
+        assert!(m.choose(true, true, true, 3))
+    }
+    assert!(!m.choose(true, true, true, 3));
+}
 fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let reload = Arc::new(AtomicBool::new(false));
@@ -67,6 +143,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
         started: now(),
         ..Default::default()
     };
+    let mut monitor = PathMonitor::default();
     let mut retry = Instant::now();
     let mut strikes = 0u32;
     let mut last_change = None;
@@ -96,6 +173,19 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
         }
         next = Instant::now() + Duration::from_secs(c.interval.unwrap_or(4));
         if Instant::now() >= retry {
+            if let Some(b) = c.secondary() {
+                let err = reconcile(&b, &file(&b, "json"))
+                    .err()
+                    .map(|e| e.to_string());
+                if err != h.backup_error {
+                    if let Some(e) = &err {
+                        event("backup_error", e)
+                    } else {
+                        event("backup_restored", &b.name)
+                    }
+                }
+                h.backup_error = err;
+            }
             match reconcile(&c, path) {
                 Ok(changed) => {
                     h.error = None;
@@ -141,7 +231,11 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             h.latency_ms = None;
             h.state = "conflict_or_error".into()
         } else {
-            h.observe(probe(&c, None).ok(), c.failures.unwrap_or(3));
+            if let Err(e) = monitor.tick(&c, path, &mut h) {
+                h.error = Some(e.to_string());
+                h.state = "switch_error".into();
+                event("switch_error", &e.to_string());
+            }
         }
         if h.state != prev {
             event("health", &h.state)
@@ -224,14 +318,18 @@ fn execute() -> Result<()> {
         "run" | "apply" | "tunnel create" | "tunnel up" | "tunnel down" | "tunnel delete" => {
             ensure!(cfg!(target_os = "linux"), "Linux required");
             let _guard = lock(&c)?;
+            let _backup_guard = c.secondary().as_ref().map(lock).transpose()?;
             match op.as_str() {
                 "run" => return daemon(c, &cfg, &path),
                 "tunnel down" | "tunnel delete" => {
                     ensure!(confirm, "requires --confirm");
                     delete(&c, &path)?;
+                    if let Some(b) = c.secondary() {
+                        delete(&b, &file(&b, "json"))?;
+                    }
                     json!({"removed":true,"configuration_preserved":true})
                 }
-                _ => json!({"changed":reconcile(&c,&path)?}),
+                _ => json!({"changed":reconcile_pair(&c,&path)?}),
             }
         }
         "diagnose" => {
@@ -242,7 +340,7 @@ fn execute() -> Result<()> {
             json!({"network":info,"small_rtt_ms":small.as_ref().ok(),"large_rtt_ms":large.as_ref().ok(),"small_error":small.as_ref().err().map(ToString::to_string),"large_error":large.as_ref().err().map(ToString::to_string),"possible_mtu_issue":small.is_ok()&&large.is_err()})
         }
         "status" | "tunnel inspect" => {
-            json!({"network":inspect(&c)?,"managed":path.try_exists()?,"health":fs::read(file(&c,"health")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())})
+            json!({"network":inspect(&c).ok(),"backup":c.secondary().and_then(|b|inspect(&b).ok()),"managed":path.try_exists()?,"health":fs::read(file(&c,"health")).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok())})
         }
         "metrics" | "health" => {
             let h: Health =
