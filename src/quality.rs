@@ -67,7 +67,18 @@ impl Selector {
             let isolated = (q.loss_pct * q.samples as f64 - 100.).abs() < 0.01;
             let v = q.cost.unwrap_or(1e6) - if isolated { 4.5 * q.loss_pct } else { 0. };
             let learned = h.hourly_ms.get(k).copied().flatten().unwrap_or(v);
-            v + (learned - v).clamp(-25., 25.) * 0.1
+            let udp = h
+                .adaptive
+                .udp
+                .get(k)
+                .filter(|u| u.samples >= 6)
+                .map_or(0., |u| u.loss * 2.);
+            let congestion = if h.adaptive.congested.get(k) == Some(&true) {
+                25.
+            } else {
+                0.
+            };
+            v + (learned - v).clamp(-25., 25.) * 0.1 + udp + congestion
         };
         let j = (0..r.len())
             .filter(|&j| j != i && r[j].is_some())

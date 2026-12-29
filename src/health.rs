@@ -86,6 +86,18 @@ impl Health {
                 _ => format!("backup{i}"),
             };
             for (key, value) in [
+                (
+                    "target_percent",
+                    self.adaptive.weights.get(i).map(|p| *p as f64),
+                ),
+                (
+                    "udp_echo_loss_percent",
+                    self.adaptive
+                        .udp
+                        .get(i)
+                        .filter(|v| v.samples > 0)
+                        .map(|v| v.loss),
+                ),
                 ("loss_percent", Some(q.loss_pct)),
                 ("jitter_ms", Some(q.jitter_ms)),
                 ("rtt_ms", q.rtt_ms),

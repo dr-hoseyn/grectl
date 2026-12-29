@@ -36,3 +36,59 @@ impl Events {
         false
     }
 }
+
+// RTM_GETLINK by IFLA_IFNAME. Parse only the kernel reply and IFLA_STATS64.
+// A failed or unsupported request falls back to sysfs.
+#[cfg(target_os = "linux")]
+pub fn counters(name: &str) -> Option<[u64; 4]> {
+    use netlink_sys::{protocols::NETLINK_ROUTE, Socket, SocketAddr};
+    let mut sock = Socket::new(NETLINK_ROUTE).ok()?;
+    sock.bind_auto().ok()?;
+    sock.set_non_blocking(true).ok()?;
+    let attr = 5 + name.len();
+    let size = (32 + attr + 3) & !3;
+    let mut req = vec![0u8; size];
+    req[0..4].copy_from_slice(&(size as u32).to_ne_bytes());
+    req[4..6].copy_from_slice(&18u16.to_ne_bytes());
+    req[6..8].copy_from_slice(&1u16.to_ne_bytes());
+    req[8..12].copy_from_slice(&1u32.to_ne_bytes());
+    req[32..34].copy_from_slice(&(attr as u16).to_ne_bytes());
+    req[34..36].copy_from_slice(&3u16.to_ne_bytes());
+    req[36..36 + name.len()].copy_from_slice(name.as_bytes());
+    sock.send_to(&req, &SocketAddr::new(0, 0), 0).ok()?;
+    let (data, addr) = sock.recv_from_full().ok()?;
+    if addr.port_number() != 0
+        || data.len() < 32
+        || data[4..6] != 16u16.to_ne_bytes()
+        || data[8..12] != 1u32.to_ne_bytes()
+    {
+        return None;
+    }
+    let mut rest = data.get(32..)?;
+    while rest.len() >= 4 {
+        let len = u16::from_ne_bytes(rest[..2].try_into().ok()?) as usize;
+        if len < 4 || len > rest.len() {
+            return None;
+        }
+        if rest[2..4] == 23u16.to_ne_bytes() && len >= 68 {
+            let mut out = [0; 4];
+            for (dest, k) in out.iter_mut().zip([2, 3, 6, 7]) {
+                let offset = 4 + 8 * k;
+                *dest = u64::from_ne_bytes(rest[offset..offset + 8].try_into().ok()?);
+            }
+            return Some(out);
+        }
+        rest = rest.get((len + 3) & !3..)?;
+    }
+    None
+}
+#[cfg(not(target_os = "linux"))]
+pub fn counters(_: &str) -> Option<[u64; 4]> {
+    None
+}
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn kernel_stats() {
+    assert!(counters("lo").is_some());
+    assert!(counters("no.such.link").is_none());
+}

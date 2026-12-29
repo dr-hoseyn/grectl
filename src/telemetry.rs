@@ -117,7 +117,9 @@ impl Sampler {
         svc.confirmed = false;
         svc.paused = p.conntrack_pct.is_some_and(|x| x >= 90.);
         svc.checked = now();
-        svc.udp_reply_packets = udp_replies(c);
+        h.adaptive.udp_replies = udp_replies(c).unwrap_or_default();
+        svc.udp_reply_packets =
+            (!h.adaptive.udp_replies.is_empty()).then(|| h.adaptive.udp_replies.iter().sum());
         if svc.paused || h.latency_ms.is_none() || c.service_checks == Some(false) {
             h.service_paths.clear();
             svc.ok = None;
@@ -183,7 +185,7 @@ impl Sampler {
         }
     }
 }
-fn udp_replies(c: &Config) -> Option<u64> {
+fn udp_replies(c: &Config) -> Option<Vec<u64>> {
     let raw = run(
         "nft",
         &[
@@ -198,20 +200,23 @@ fn udp_replies(c: &Config) -> Option<u64> {
     )
     .ok()?;
     let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let mut total = None;
+    let mut total = vec![];
     for entry in v["nftables"].as_array()? {
         let r = &entry["rule"];
         if r["comment"] == "grectl-udp-reply" {
             for e in r["expr"].as_array()? {
                 if let Some(n) = e["counter"]["packets"].as_u64() {
-                    total = Some(total.unwrap_or(0u64).saturating_add(n))
+                    total.push(n)
                 }
             }
         }
     }
-    total
+    Some(total)
 }
 fn counters(c: &Config) -> [u64; 4] {
+    if let Some(stats) = crate::events::counters(&c.name) {
+        return stats;
+    }
     ["rx_bytes", "tx_bytes", "rx_dropped", "tx_dropped"].map(|key| {
         number(&format!("/sys/class/net/{}/statistics/{key}", c.name)).unwrap_or_default()
     })
@@ -275,8 +280,8 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             h.switches, h.switch_reason, h.recoveries
         );
         println!(
-            "TCP {:?} reachable {:?}   UDP reply packets {:?}",
-            h.service.port, h.service.ok, h.service.udp_reply_packets
+            "TCP {:?} reachable {:?}   UDP replies {:?}  per path {:?}",
+            h.service.port, h.service.ok, h.service.udp_reply_packets, h.adaptive.udp_replies
         );
         println!(
             "Conntrack {:?}/{:?}   host CPU {:.1?}%   daemon RSS {:?} KiB",

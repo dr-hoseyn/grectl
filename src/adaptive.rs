@@ -22,6 +22,7 @@ pub struct Stats {
 #[serde(default)]
 pub struct Report {
     pub weights: Vec<u8>,
+    pub udp_replies: Vec<u64>,
     pub windows: Vec<[Stats; 3]>,
     pub udp: Vec<Stats>,
     pub cores: Vec<f64>,
@@ -39,6 +40,7 @@ pub struct Engine {
     changed: u64,
     proposal: Option<(usize, u8)>,
     votes: u8,
+    misses: [u32; 9],
 }
 fn summarize(data: &VecDeque<(u64, Vec<Option<f64>>)>, i: usize, from: u64) -> Stats {
     let mut count = 0;
@@ -245,6 +247,13 @@ impl Engine {
         if !c.balance || c.forward.is_empty() || r.len() < 2 {
             return None;
         }
+        for (miss, sample) in self.misses.iter_mut().zip(r) {
+            *miss = if sample.is_some() {
+                0
+            } else {
+                miss.saturating_add(1)
+            };
+        }
         let i = h.active;
         let score = |j: usize| {
             let w = &h.adaptive.windows[j];
@@ -276,7 +285,8 @@ impl Engine {
             None
         };
         if share.is_some_and(|(j, _)| {
-            h.path_errors.get(j).is_some_and(Option::is_some)
+            self.misses[j] >= c.failures.unwrap_or(3)
+                || h.path_errors.get(j).is_some_and(Option::is_some)
                 || h.adaptive.windows[j][0].loss >= 75. && h.adaptive.windows[j][0].samples >= 2
         }) {
             self.changed = t;
