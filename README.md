@@ -4,7 +4,7 @@
 
 ## BBR and multicore settings
 
-The installer defaults to host-wide BBR for new local TCP sockets and attempts to install a missing module for the running kernel. Use `--no-bbr` to opt out. On 8+ available logical CPUs the auto profile also considers TCP buffer ceilings. Single-queue GRE receive steering is opt-in. [Profile settings and rollback](PERFORMANCE.md).
+The installer defaults to host-wide BBR for new local TCP sockets and attempts to install a missing module for the running kernel. Use `--no-bbr` to opt out. The auto profile adjusts TCP buffer ceilings to available CPU and memory budgets every five minutes. Single-queue GRE receive steering is opt-in. [Profile settings and rollback](PERFORMANCE.md).
 
 To add these settings to an existing gre1 setup on each server:
 

@@ -11,7 +11,7 @@ sudo grectl-tune status
 
 | Setup flag | Default TCP algorithm | TCP buffer ceilings | GRE receive processing |
 |---|---|---|---|
-| `--profile auto` (default) | BBR when available | Raise on 8+ available logical CPUs | Preserve originals |
+| `--profile auto` (default) | BBR when available | Scale with CPU and RAM limits | Preserve originals |
 | `--profile balanced` | BBR when available | Preserve originals | Preserve originals |
 | `--profile throughput` | BBR when available | Raise based on RAM | Enable eligible RPS on 2+ available logical CPUs |
 
@@ -29,12 +29,23 @@ Choose one of these commands. The second argument controls BBR. The helper loads
 
 - These TCP defaults apply host-wide in the current network namespace. A local TCP sender uses congestion control. GRE forwarding and UDP do not become BBR connections. Existing sockets and listening services can retain old defaults. Check a fresh application connection with `ss -tin`. Schedule any required listener restart separately.
 - The installer first checks the active algorithms and tries tcp_bbr. If the module is missing it searches configured APT repositories for packages matching the running kernel. It inspects the package contents before installation, including the module's release path. It can reinstall an already installed kernel image package at the same version to restore missing files. It does not select a new kernel or reboot the host. A container, a restricted VPS, a kernel compiled without BBR or an unavailable package can prevent activation. Inspect warnings and verify with `sysctl net.ipv4.tcp_congestion_control`.
-- On eligible systems the helper raises only the maximum fields of tcp_rmem and tcp_wmem to at least 16 MiB for 4096â€“8191 MiB of reported RAM or 32 MiB for at least 8192 MiB. Lower-memory systems keep their ceilings. These are starting points for testing. Monitor memory pressure under load. Existing larger limits and minimum/default fields stay intact.
+- Auto checks its own CPU affinity, CPU quota, total RAM and visible cgroup v1/v2 limits including parent slices. The systemd timer rechecks every five minutes. It measures resource budgets, not transient load or available bandwidth. It cannot see limits hidden by a hypervisor. The helper uses the smaller target allowed by each column below. Only the maximum fields of tcp_rmem and tcp_wmem are adjusted. Throughput follows the memory column subject to the same minimum CPU requirement. These are starting points for testing. Monitor memory pressure under load. Existing larger limits and minimum/default fields stay intact.
 - Receive Packet Steering (RPS) uses the allowed CPU affinity mask on managed single-queue gre1 and gre1_b interfaces when their mask is otherwise zero. It skips existing custom masks. NIC hardware queues, qdiscs, IRQ affinity, CPU isolation and unrelated interfaces are untouched. Cross-CPU work can reduce throughput or raise latency. After a kernel link recreation reapply the profile if necessary.
 - Run `sudo grectl-tune restore` to restore tracked values that still match the helper's changes and clear the boot profile. This leaves packages and kernel modules installed. The packaged uninstall script restores settings before removing the helper. Operator changes detected during restoration are preserved.
 
+## Automatic buffer targets
+
+| Target per direction | Effective CPUs | RAM (MiB) |
+|---|---:|---:|
+| Original value | below 1 | below 1536 |
+| 8 MiB | 1 to below 4 | 1536-3583 |
+| 16 MiB | 4 to below 8 | 3584-7679 |
+| 32 MiB | 8 or more | 7680 or more |
+
+For example, eight CPUs with 4 GiB yields 16 MiB. A two-CPU quota with 16 GiB yields 8 MiB. No buffer is preallocated by the helper. Existing larger ceilings stay in place. If the allocation shrinks, previously raised values can be lowered to the new target or restored to the original ceiling. Inspect the timer with `systemctl status grectl-refresh.timer`.
+
 ## Measure before selecting throughput
 
-Compare balanced and throughput with the same BBR choice. Test one and eight streams in both directions. Check latency, loss and CPU per core under the same load. A single stream is not guaranteed to use all cores. Run `sudo bash tests/netns.sh compare` on a disposable Linux VM after building to exercise manual, managed, BBR-only and tuned modes. Raw results are in bench-results. Shared-runner results cannot predict performance on a specific relay or WAN.
+Compare balanced and throughput with the same BBR choice. Test one and eight streams in both directions. Check latency, loss and CPU per core under the same load. A single stream is not guaranteed to use all cores. Run `sudo bash tests/netns.sh compare` on a disposable Linux VM after building to exercise manual, managed, BBR-only, auto and throughput modes. Raw results are in bench-results. Shared-runner results cannot predict performance on a specific relay or WAN.
 
 See the Linux documentation on [TCP defaults and buffers](https://docs.kernel.org/networking/ip-sysctl.html) and [receive steering](https://docs.kernel.org/networking/scaling.html).

@@ -29,3 +29,16 @@ The first lab checks both directions, TCP, UDP, unchanged and shifted ranges, a 
 For longer runs on authorized test systems, expose a temporary iperf3 service only to your test client and configure both TCP and UDP forwarding for its control/data port. On the client run `ROUNDS=5 SECONDS_PER_TEST=60 RATE=10M bash tests/bench.sh managed INGRESS_IP 5201 results`. Repeat with manual in place of managed using identical GRE and NAT policy. Alternate baseline order across runs. Keep other load, CPU allocation, MTU and offload settings fixed.
 
 Use conservative UDP rates appropriate for the lab. Inspect receiver loss and jitter as well as payload throughput. Sample CPU and RAM for the entire service cgroup and collect RTT and application health over time. Record medians, spread, kernel versions and all errors. Retain the raw data. A longer soak, multiple paired runs, concurrent tunnel testing and real network validation are still required before production acceptance.
+
+## Installer v0.2.1 lab check
+
+[Run 52593638547](https://github.com/dr-hoseyn/grectl/actions/runs/52593638547) used 4 logical CPUs and 15701 MiB of RAM in a shared VM. Both roles enabled BBR and restored their original TCP defaults. The selected auto target was 16 MiB. Installation of a missing package was simulated separately. The runner already had the kernel module.
+
+| Eight streams, two seconds each | Client to service, Gbit/s | Service to client, Gbit/s |
+|---|---:|---:|
+| Managed, original defaults | 104.06 | 107.87 |
+| BBR only | 101.42 | 80.34 |
+| Auto with BBR | 102.82 | 65.25 |
+| Throughput with BBR | 88.41 | 67.58 |
+
+The reverse direction was slower in all three BBR configurations in this single sequential sample. This is a local namespace test, with no WAN delay and no physical NIC. A single short sample cannot isolate a cause or establish a fastest profile. Compare with `sudo grectl-tune balanced off` on your own test path and use fresh sockets for each measurement.
