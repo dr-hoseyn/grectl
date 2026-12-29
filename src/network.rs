@@ -313,7 +313,7 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     }
     let edit = before.is_some() != desired
         || old.as_ref().is_some_and(|s| {
-            s.cfg.forward != c.forward || (desired && s.rule_version < 3 || s.share != share)
+            s.cfg.forward != c.forward || (desired && s.rule_version < 4 || s.share != share)
         });
     if !edit
         && have_addr
@@ -409,7 +409,7 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
                 using_backup: active != 0,
                 active,
                 learned_at,
-                rule_version: 3,
+                rule_version: 4,
                 share,
                 mtu,
                 snapshot,

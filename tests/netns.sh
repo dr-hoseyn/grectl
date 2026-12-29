@@ -37,6 +37,10 @@ if [[ ${1:-} == load ]]; then
   source tests/load.sh
   exit 0
 fi
+if [[ ${1:-} == port-sets ]]; then
+  source tests/port-sets.sh
+  exit 0
+fi
 if [[ ${1:-} == quality ]]; then
   source tests/quality.sh
   exit 0
