@@ -1,6 +1,17 @@
 # grectl
 
-[راهنمای فارسی نصب خودکار و آدرس بکاپ](SETUP-FA.md)
+[ط·آ±ط·آ§ط¸â€،ط¸â€ ط¸â€¦ط·آ§ط؛إ’ ط¸ظ¾ط·آ§ط·آ±ط·آ³ط؛إ’ ط¸â€ ط·آµط·آ¨ ط·آ®ط¸ث†ط·آ¯ط¹آ©ط·آ§ط·آ± ط¸ث† ط·آ¢ط·آ¯ط·آ±ط·آ³ ط·آ¨ط¹آ©ط·آ§ط¸آ¾](SETUP-FA.md)
+
+## BBR and multicore settings
+
+The installer defaults to host-wide BBR for new local TCP sockets and attempts to install a missing module for the running kernel. Use `--no-bbr` to opt out. On 8+ available logical CPUs the auto profile also considers TCP buffer ceilings. Single-queue GRE receive steering is opt-in. [Profile settings and rollback](PERFORMANCE.md).
+
+To add these settings to an existing gre1 setup on each server:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- tune
+sudo grectl-tune status
+```
 
 ## One command per server
 
@@ -8,10 +19,10 @@ For a fresh Debian or Ubuntu x86_64 system with systemd and curl, run the foreig
 
 ```bash
 # Service host
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- foreign
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- foreign
 
 # Ingress host
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- iran
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- iran
 ```
 
 Enter the **other** server's primary IPv4 and optional backup IPv4 or IPv6 on each host. On ingress enter a list like `tcp:443:8443,both:8000-8100`. Use `--ssh-port N` to reserve a custom management port. Explicit arguments skip prompts. Preview an ingress configuration without installing anything with the following command.

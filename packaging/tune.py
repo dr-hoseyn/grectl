@@ -196,7 +196,7 @@ def apply(profile, bbr, state):
             fields = original.split()
             if int(fields[2]) < cap * 1024**2:
                 desired[str(path)] = " ".join(fields[:2] + [str(cap * 1024**2)])
-    if len(cpus) > 1 and (profile == "throughput" or (profile == "auto" and len(cpus) >= 8)):
+    if len(cpus) > 1 and profile == "throughput":
         for path in queues():
             desired[str(path)] = mask(cpus)
     restore(state, desired)

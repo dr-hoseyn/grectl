@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run from a controlled test client against an explicitly configured iperf3 service.
 set -euo pipefail
-test "$#" = 4 || { echo "usage: $0 manual|managed|tuned ingress-ip port output-directory"; exit 1; }
-case "$1" in manual|managed|tuned) ;; *) exit 2;; esac
+test "$#" = 4 || { echo "usage: $0 manual|managed|bbr|tuned ingress-ip port output-directory"; exit 1; }
+case "$1" in manual|managed|bbr|tuned) ;; *) exit 2;; esac
 dir="$4/$1-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$dir"
 uname -a > "$dir/system.txt"

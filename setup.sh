@@ -44,7 +44,7 @@ fetch(){ curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$base/$1"
 setup_performance(){
  local helper=/usr/local/bin/grectl-tune svc=/etc/systemd/system/grectl-performance.service
  fetch tune.py
- (cd "$tmp" && echo 'e19c17aee3849c9ee3adccdca1fe1bb808adba90af9269ffaf1aad72a8891e19  tune.py' | sha256sum --strict -c -)
+ (cd "$tmp" && echo '38f6e877f9078c90788b1e3068932a26ee6c7e559521633ee13dbf59f5425ae5  tune.py' | sha256sum --strict -c -)
  cat > "$tmp/performance.service" <<'PERF'
 [Unit]
 Description=grectl host TCP defaults and receive steering

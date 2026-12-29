@@ -2,6 +2,24 @@
 
 این روش برای نصب تازه روی Ubuntu یا Debian با معماری x86_64، سرویس systemd، دسترسی sudo و curl است. برنامه هر دو سمت را به شکل یکسان مدیریت می‌کند. فقط سمت ایران ترافیک ورودی کاربران را منتقل می‌کند. سرویس مقصد باید روی سرور خارج اجرا شود.
 
+## تنظیم خودکار BBR و عملکرد چند هسته‌ای
+
+نصب تازه به‌صورت پیش‌فرض BBR را فعال می‌کند. برای نسخهٔ قبلی روی هر دو سرور دستور زیر را اجرا کنید. تنظیمات تونل و پورت‌ها حفظ می‌شوند.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- tune
+```
+
+نصب‌کننده ابتدا ماژول را بارگذاری می‌کند. در صورت نبود ماژول، بسته‌های APT همان نسخهٔ کرنل جاری را بررسی و بستهٔ حاوی ماژول را نصب می‌کند. ممکن است همان نسخهٔ بستهٔ کرنل دوباره نصب شود. اگر بسته وجود نداشته باشد یا میزبان اجازهٔ بارگذاری ندهد، هشدار می‌دهد. سرور را ریبوت نمی‌کند و کرنل دیگری نصب نمی‌کند.
+
+BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دارد. روی UDP و ترافیکی که فقط از سرور عبور می‌کند اثر مستقیم ندارد. ممکن است سرویس مقصد برای استفاده از الگوریتم جدید نیاز به راه‌اندازی مجدد داشته باشد.
+
+حالت پیش‌فرض `auto` از ۸ پردازندهٔ منطقی قابل استفاده به بالا، متناسب با حافظه سقف بافر TCP را بالا می‌برد. برای فعال‌کردن پخش پردازش دریافت بین هسته‌ها روی تونل تک‌صفی گزینهٔ `--profile throughput` را به فرمان نصب اضافه کنید. گزینهٔ `--profile balanced` فقط BBR را تنظیم می‌کند. برای صرف‌نظر از نصب BBR از `--no-bbr` استفاده کنید.
+
+با `sudo grectl-tune status` وضعیت را ببینید. دستور `sudo grectl-tune restore` تنظیمات قبلی را بازمی‌گرداند و پروفایل بوت را لغو می‌کند. بسته‌های نصب‌شده باقی می‌مانند.
+
+[جزئیات پروفایل‌ها و روش مقایسه](PERFORMANCE.md)
+
 ## قبل از شروع
 
 - هر دو سرور باید IPv4 اصلی قابل دسترس روی خود سرور داشته باشند. مسیر باید عبور پروتکل IP شمارهٔ ۴۷ را در هر دو جهت اجازه دهد. برای بکاپ IPv6 هر دو طرف به IPv6 قابل مسیریابی و پشتیبانی ip6_gre نیاز دارند.
@@ -12,7 +30,7 @@
 ## ۱. سرور خارج
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- foreign
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- foreign
 ```
 
 آدرس اصلی **ایران** و در صورت تمایل آدرس بکاپ **ایران** را وارد کنید. برای صرف‌نظر از بکاپ، ورودی دوم را خالی بگذارید. تا پیش از نصب سمت دیگر، خطای دسترسی به همتا طبیعی است.
@@ -20,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | 
 ## ۲. سرور ایران
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- iran
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- iran
 ```
 
 آدرس اصلی **خارج**، آدرس بکاپ **خارج** و قواعد انتقال پورت را وارد کنید. نمونهٔ زیر TCP پورت ۴۴۳ را به ۸۴۴۳ و بازهٔ ۸۰۰۰ تا ۸۱۰۰ را برای هر دو پروتکل با همان شماره‌ها منتقل می‌کند.
@@ -37,9 +55,9 @@ tcp:443:8443,both:8000-8100
 
 ```bash
 # خارج
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- foreign --peer 192.0.2.1 --backup 2001:db8::1
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- foreign --peer 192.0.2.1 --backup 2001:db8::1
 # ایران
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- iran --peer 198.51.100.2 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- iran --peer 198.51.100.2 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100
 ```
 
 برای بکاپ IPv4، دو آدرس بکاپ را با IPv4 جایگزین کنید. اگر فقط خارج یک IPv4 دوم دارد، در دستور خارج همان IP اصلی ایران را برای `--backup` و IP دوم خارج را برای `--backup-local` تعیین کنید. در ایران IP دوم خارج را به `--backup` بدهید. برای نصب بدون بکاپ گزینهٔ `--backup` را از هر دو دستور حذف کنید. برای پیش‌نمایش، `--print` را اضافه کنید. پیش‌نمایش فایل را نمی‌نویسد و به Python 3 و iproute2 نیاز دارد.

@@ -38,7 +38,7 @@ echo "logical CPUs: $(nproc)"
 for side in "$a" "$b"; do
  mkdir -p "$tmp/$side"
  sed "s|/var/lib/grectl|$tmp/$side|" packaging/tune.py > "$tmp/$side/tune.py"
- ip netns exec "$side" python3 "$tmp/$side/tune.py" throughput on
+ ip netns exec "$side" python3 "$tmp/$side/tune.py" balanced on
  ip netns exec "$side" python3 "$tmp/$side/tune.py" status
 done
 # New listeners inherit the updated default congestion control.
@@ -47,6 +47,10 @@ wait "$server_pid" || true
 sleep 1
 ip netns exec "$b" iperf3 -s > "$tmp/tuned-iperf.log" &
 sleep 1
+bench bbr
+for side in "$a" "$b"; do
+ ip netns exec "$side" python3 "$tmp/$side/tune.py" throughput on
+done
 bench tuned
 for side in "$a" "$b"; do
  ip netns exec "$side" python3 "$tmp/$side/tune.py" restore
