@@ -31,6 +31,13 @@ pub fn render_path(c: &Config, replace: bool, backup: bool) -> Result<String> {
         "add chain ip {t} guard {{ type filter hook forward priority - 1; policy accept; }}"
     )?;
     let second = c.secondary();
+    // Apply the kernel route MSS only to translated TCP handshakes.
+    for device in std::iter::once(c).chain(second.as_ref()) {
+        for dir in ["iifname", "oifname"] {
+            writeln!(s,"add rule ip {t} guard ct status dnat ct original ip daddr {} {dir} \"{}\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu counter",c.local,device.name)?;
+        }
+        writeln!(s,"add rule ip {t} guard iifname \"{}\" ct direction reply ct status dnat ct original ip daddr {} meta l4proto udp counter comment \"grectl-udp-reply\"",device.name,c.local)?;
+    }
     let path = if backup {
         second.as_ref().unwrap_or(c)
     } else {
@@ -97,6 +104,7 @@ mod tests {
         let s = render(&c, true).unwrap();
         assert!(s.contains("10001 : 20001"));
         assert!(s.contains("udp dport"));
+        assert_eq!(s.matches("maxseg size set rt mtu").count(), 2);
         assert!(!s.contains("flush"));
         assert!(s.contains("snat to 10.77.0.1"));
     }

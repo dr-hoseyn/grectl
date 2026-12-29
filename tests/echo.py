@@ -14,7 +14,10 @@ def serve(port, kind):
             if kind == socket.SOCK_STREAM:
                 conn, addr = s.accept()
                 with conn:
-                    conn.sendall(f"{addr[0]}:{port}".encode())
+                    try:
+                        conn.sendall(f"{addr[0]}:{port}".encode())
+                    except ConnectionError:
+                        pass
             else:
                 _, addr = s.recvfrom(1024)
                 s.sendto(f"{addr[0]}:{port}".encode(), addr)

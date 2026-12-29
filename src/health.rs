@@ -10,6 +10,16 @@ pub fn now() -> u64 {
 #[serde(default)]
 pub struct Health {
     pub started: u64,
+    pub quality: [crate::quality::Quality; 2],
+    pub cadence_seconds: u64,
+    pub last_switch: u64,
+    pub switch_reason: String,
+    pub switches: u64,
+    pub service: crate::telemetry::Service,
+    pub profile: crate::telemetry::Profile,
+    pub audits: u64,
+    pub netlink: bool,
+    pub mtu: [Option<u64>; 2],
     pub using_backup: bool,
     pub primary_rtt: Option<f64>,
     pub backup_rtt: Option<f64>,
@@ -59,6 +69,32 @@ impl Health {
             ("started_seconds", self.started),
         ] {
             s.push_str(&format!("grectl_{k} {v}\n"));
+        }
+        for (i, q) in self.quality.iter().enumerate() {
+            if q.samples == 0 {
+                continue;
+            }
+            let label = if i == 0 { "primary" } else { "backup" };
+            for (key, value) in [
+                ("loss_percent", Some(q.loss_pct)),
+                ("jitter_ms", Some(q.jitter_ms)),
+                ("rtt_ms", q.rtt_ms),
+                ("mtu", self.mtu[i].map(|m| m as f64)),
+            ] {
+                if let Some(v) = value {
+                    s.push_str(&format!("grectl_path_{key}{{path=\"{label}\"}} {v}\n"));
+                }
+            }
+        }
+        s.push_str(&format!(
+            "grectl_switches_total {}\ngrectl_audits_total {}\n",
+            self.switches, self.audits
+        ));
+        if let Some(p) = self.profile.conntrack_pct {
+            s.push_str(&format!("grectl_conntrack_percent {p}\n"))
+        }
+        if let Some(v) = self.service.ok {
+            s.push_str(&format!("grectl_tcp_service_up {}\n", u8::from(v)))
         }
         if let Some(v) = self.latency_ms {
             s.push_str(&format!("grectl_rtt_ms {v}\n"))

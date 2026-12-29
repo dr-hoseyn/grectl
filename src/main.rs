@@ -1,8 +1,12 @@
 mod command;
 mod config;
+mod events;
 mod firewall;
 mod health;
+mod mtu;
 mod network;
+mod quality;
+mod telemetry;
 use anyhow::{bail, ensure, Context, Result};
 use config::Config;
 use health::{now, Health};
@@ -22,7 +26,7 @@ use std::{
 const USAGE: &str = "grectl [-c FILE] [--json] COMMAND
   config validate | config backup | config reload | plan | apply | run
   tunnel create|up|down|delete|list|inspect
-  status | health | diagnose | metrics
+  status | health | diagnose | metrics | dashboard [--once] | profile
   down/delete require --confirm and a stopped daemon
   default config /etc/grectl/gre1.toml";
 fn print_value(v: Value, machine: bool) {
@@ -61,72 +65,81 @@ fn reconcile_pair(c: &Config, path: &Path) -> Result<bool> {
 }
 #[derive(Default)]
 struct PathMonitor {
-    bad: u32,
-    good: u32,
+    windows: [quality::Window; 2],
+    selector: quality::Selector,
+    discovery: [mtu::Discovery; 2],
+    sampler: telemetry::Sampler,
 }
 impl PathMonitor {
-    fn choose(&mut self, active: bool, primary: bool, backup: bool, threshold: u32) -> bool {
-        if primary {
-            self.good = self.good.saturating_add(1);
-            self.bad = 0
-        } else {
-            self.bad = self.bad.saturating_add(1);
-            self.good = 0
-        }
-        if active {
-            !(self.good >= threshold || (primary && !backup))
-        } else {
-            self.bad >= threshold && backup
-        }
-    }
     fn tick(&mut self, c: &Config, path: &Path, h: &mut Health) -> Result<()> {
-        let primary = probe(c, None).ok();
-        h.primary_rtt = primary;
         let threshold = c.failures.unwrap_or(3);
-        if let Some(b) = c.secondary() {
-            h.backup_rtt = if h.backup_error.is_none() {
-                probe(&b, None).ok()
-            } else {
-                None
-            };
+        let backup = c.secondary();
+        let (primary, other) = thread::scope(|scope| {
+            let worker = backup
+                .as_ref()
+                .filter(|_| h.backup_error.is_none())
+                .map(|b| scope.spawn(move || probe(b, None).ok()));
+            (
+                probe(c, None).ok(),
+                worker.and_then(|w| w.join().ok().flatten()),
+            )
+        });
+        h.primary_rtt = primary;
+        h.backup_rtt = other;
+        h.quality[0] = self.windows[0].record(primary);
+        if backup.is_some() {
+            h.quality[1] = self.windows[1].record(other);
             if !c.forward.is_empty() {
                 h.using_backup = state(path)?.context("missing state")?.using_backup;
-                let next = self.choose(
+                if let Some(reason) = self.selector.decision(
                     h.using_backup,
-                    primary.is_some(),
-                    h.backup_rtt.is_some(),
+                    [primary, other],
+                    &h.quality,
                     threshold,
-                );
-                if next != h.using_backup {
+                    now(),
+                ) {
+                    let next = !h.using_backup;
                     switch(c, path, next)?;
+                    self.selector.switched(now());
                     h.using_backup = next;
-                    event("path_changed", if next { "backup" } else { "primary" });
+                    h.last_switch = now();
+                    h.switches += 1;
+                    h.switch_reason = reason.into();
+                    event(
+                        "path_changed",
+                        &format!("{} {reason}", if next { "backup" } else { "primary" }),
+                    );
                 }
             }
         }
-        h.observe(
-            if h.using_backup {
-                h.backup_rtt
-            } else {
-                primary
-            },
-            threshold,
+        let i = usize::from(h.using_backup);
+        h.observe([primary, other][i], threshold);
+        h.cadence_seconds = quality::cadence(
+            c.interval.unwrap_or(4),
+            &h.quality[i],
+            h.latency_ms.is_none(),
         );
+        // Check at most one path per cycle, leaving manual MTU values untouched.
+        let slot = if backup.is_some() {
+            (h.attempts as usize - 1) % 2
+        } else {
+            0
+        };
+        let selected = if slot == 0 {
+            c
+        } else {
+            backup.as_ref().unwrap()
+        };
+        if let Err(e) = self.discovery[slot].check(
+            selected,
+            &file(selected, "json"),
+            [primary, other][slot].is_some(),
+        ) {
+            event("mtu_probe_error", &e.to_string())
+        }
+        self.sampler.capture(c, h);
         Ok(())
     }
-}
-#[test]
-fn failover_requires_healthy_alternative() {
-    let mut m = PathMonitor::default();
-    for _ in 0..2 {
-        assert!(!m.choose(false, false, true, 3))
-    }
-    assert!(!m.choose(false, false, false, 3));
-    assert!(m.choose(false, false, true, 3));
-    for _ in 0..2 {
-        assert!(m.choose(true, true, true, 3))
-    }
-    assert!(!m.choose(true, true, true, 3));
 }
 fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
@@ -149,6 +162,11 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
     let mut last_change = None;
     let mut first = true;
     let mut next = Instant::now();
+    let events = events::Events::open();
+    h.netlink = events.is_some();
+    let mut audit = Instant::now();
+    let mut dirty = true;
+    let mut gate = Instant::now();
     let report = file(&c, "health");
     event("start", &c.name);
     while !stop.load(Ordering::Relaxed) {
@@ -161,18 +179,34 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             match candidate {
                 Ok(v) => {
                     c = v;
+                    monitor = PathMonitor::default();
+                    h.service = Default::default();
+                    dirty = true;
                     event("reloaded", &c.name);
                     retry = Instant::now();
                 }
                 Err(e) => event("reload_rejected", &e.to_string()),
             }
         }
-        if Instant::now() < next {
+        if events.as_ref().is_some_and(|s| s.changed()) {
+            dirty = true;
+        }
+        if Instant::now() < next && !(dirty && Instant::now() >= gate && Instant::now() >= retry) {
             thread::sleep(Duration::from_millis(150));
             continue;
         }
-        next = Instant::now() + Duration::from_secs(c.interval.unwrap_or(4));
-        if Instant::now() >= retry {
+        let cycle = Instant::now();
+        if cycle >= retry
+            && (dirty
+                || cycle >= audit
+                || h.error.is_some()
+                || h.backup_error.is_some()
+                || h.consecutive > 0)
+        {
+            dirty = false;
+            h.audits += 1;
+            gate = cycle + Duration::from_secs(1);
+            audit = cycle + Duration::from_secs(if h.netlink { 20 } else { 4 });
             if let Some(b) = c.secondary() {
                 let err = reconcile(&b, &file(&b, "json"))
                     .err()
@@ -224,6 +258,10 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
                 }
             }
             first = false;
+            h.profile.audit_ms = cycle.elapsed().as_secs_f64() * 1000.;
+        }
+        if cycle < next && h.error.is_none() {
+            continue;
         }
         let prev = h.state.clone();
         if h.error.is_some() {
@@ -240,6 +278,13 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
         if h.state != prev {
             event("health", &h.state)
         }
+        h.profile.cycle_ms = cycle.elapsed().as_secs_f64() * 1000.;
+        next = cycle
+            + Duration::from_secs(if h.error.is_some() {
+                c.interval.unwrap_or(4)
+            } else {
+                h.cadence_seconds.max(1)
+            });
         save(&report, &h)?;
     }
     h.state = "stopped".into();
@@ -301,6 +346,13 @@ fn execute() -> Result<()> {
         return Ok(());
     }
     let result = match op.as_str() {
+        "dashboard" | "dashboard --once" => {
+            return telemetry::dashboard(&c, &file(&c, "health"), op.ends_with("--once"))
+        }
+        "profile" => {
+            let h: Health = serde_json::from_slice(&fs::read(file(&c, "health"))?)?;
+            json!({"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
+        }
         "config validate" => json!({"valid":true,"tunnel":c.name,"mappings":c.mappings()?.len()}),
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),
         "config reload" => {

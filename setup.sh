@@ -5,8 +5,8 @@ umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 role=${1:-}
 case "$role" in
- iran|foreign|tune|remove) shift;;
- *) echo 'Usage: grectl-setup iran|foreign|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
+ iran|foreign|upgrade|tune|remove) shift;;
+ *) echo 'Usage: grectl-setup iran|foreign|upgrade|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
 esac
 profile=auto bbr=on restore_forwarding=0
 peer= local_ip= backup= backup_local= ports= ssh_port= print=0
@@ -44,6 +44,16 @@ config=/etc/grectl/gre1.toml
 sysfile=/etc/sysctl.d/91-grectl-gre1.conf
 unit=grectl@gre1.service
 record=/var/lib/grectl/gre1.setup
+if [[ $role == upgrade ]]; then
+ [[ $print == 0 && -f $record && -f $config ]] || die 'Upgrade needs an existing packaged setup'
+ /usr/bin/grectl config validate
+ systemctl daemon-reload
+ systemctl restart "$unit"
+ sleep 2
+ systemctl is-active --quiet "$unit"
+ /usr/bin/grectl status
+ exit 0
+fi
 if [[ $role == remove ]]; then
  (( ! print )) || die 'remove cannot be combined with --print'
  [[ -f $record ]] || die "No packaged gre1 setup to remove"
@@ -184,6 +194,13 @@ cat "$tmp/config"
 echo "Apply GRE networking, enable grectl@gre1 and periodic resource checks."
 if [[ $role == iran ]]; then echo "Enable IPv4 forwarding if necessary and install the listed NAT rules."; fi
 if [[ -e $config ]] && systemctl is-active --quiet "$unit"; then
+ running=$(systemctl show -p MainPID --value "$unit")
+ if [[ ! /proc/$running/exe -ef /usr/bin/grectl ]]; then
+   systemctl daemon-reload
+   systemctl restart "$unit"
+   sleep 2
+   systemctl is-active --quiet "$unit"
+ fi
  echo "Identical configuration already running"
  setup_performance
  /usr/bin/grectl status

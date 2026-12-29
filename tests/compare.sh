@@ -2,6 +2,7 @@
 # Called in the isolated lab only. Reuse precisely the same NAT batch.
 set -euo pipefail
 test -n "$tmp" && test -d "$tmp" && test -n "$a" && test -n "$b"
+sed -i '1i service_checks = false' "$tmp/a.toml"
 cat >> "$tmp/a.toml" <<'EOF'
 
 [[forward]]

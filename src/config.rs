@@ -28,6 +28,7 @@ pub struct Config {
     pub management_ports: Vec<u16>,
     pub interval: Option<u64>,
     pub failures: Option<u32>,
+    pub service_checks: Option<bool>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]

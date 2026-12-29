@@ -1,0 +1,163 @@
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub struct Quality {
+    pub samples: usize,
+    pub loss_pct: f64,
+    pub rtt_ms: Option<f64>,
+    pub jitter_ms: f64,
+    pub cost: Option<f64>,
+}
+#[derive(Default)]
+pub struct Window(VecDeque<Option<f64>>);
+impl Window {
+    pub fn record(&mut self, rtt: Option<f64>) -> Quality {
+        if self.0.len() == 12 {
+            self.0.pop_front();
+        }
+        self.0.push_back(rtt);
+        let n = self.0.len();
+        let ok: Vec<_> = self.0.iter().flatten().copied().collect();
+        let mean = (!ok.is_empty()).then(|| ok.iter().sum::<f64>() / ok.len() as f64);
+        let loss = 100. * (n - ok.len()) as f64 / n as f64;
+        let jitter = ok.windows(2).map(|p| (p[1] - p[0]).abs()).sum::<f64>()
+            / ok.len().saturating_sub(1).max(1) as f64;
+        Quality {
+            samples: n,
+            loss_pct: loss,
+            rtt_ms: mean,
+            jitter_ms: jitter,
+            cost: mean.map(|ms| ms + 2. * jitter + 5. * loss),
+        }
+    }
+}
+#[derive(Default)]
+pub struct Selector {
+    misses: u32,
+    wins: u32,
+    hold_until: u64,
+}
+impl Selector {
+    // Hard outages bypass the quality hold. Only a responding path can take over.
+    pub fn decision(
+        &mut self,
+        active: bool,
+        samples: [Option<f64>; 2],
+        q: &[Quality; 2],
+        threshold: u32,
+        now: u64,
+    ) -> Option<&'static str> {
+        let i = usize::from(active);
+        let j = 1 - i;
+        if samples[i].is_none() {
+            self.misses = self.misses.saturating_add(1)
+        } else {
+            self.misses = 0
+        }
+        if samples[j].is_none() {
+            self.wins = 0;
+            return None;
+        }
+        if self.misses >= threshold {
+            return Some("outage");
+        }
+        let (Some(a), Some(b)) = (q[i].cost, q[j].cost) else {
+            return None;
+        };
+        let enough = q.iter().all(|v| v.samples >= 8);
+        let better = b + 15. < a && b < a * 0.75;
+        // Prefer the primary only once scores are close, including after outage.
+        let home = active && b <= a * 1.05 + 2.;
+        if enough && now >= self.hold_until && (better || home) && q[j].loss_pct <= q[i].loss_pct {
+            self.wins = self.wins.saturating_add(1);
+        } else {
+            self.wins = 0
+        }
+        (self.wins >= 3).then_some(if better {
+            "quality"
+        } else {
+            "primary_recovered"
+        })
+    }
+    pub fn switched(&mut self, now: u64) {
+        self.hold_until = now + 30;
+        self.misses = 0;
+        self.wins = 0
+    }
+}
+pub fn cadence(base: u64, quality: &Quality, failed: bool) -> u64 {
+    if failed || quality.loss_pct >= 8. || quality.jitter_ms >= 20. {
+        return (base / 2).max(1);
+    }
+    if quality.samples >= 12 && quality.loss_pct == 0. && quality.jitter_ms < 5. {
+        return (base + 1).min(5).max(base);
+    }
+    base
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn window() {
+        let mut w = Window::default();
+        w.record(Some(10.));
+        w.record(None);
+        let q = w.record(Some(20.));
+        assert_eq!(q.rtt_ms, Some(15.));
+        assert_eq!(q.jitter_ms, 10.);
+        assert_eq!(cadence(4, &q, false), 2);
+        for _ in 0..12 {
+            w.record(Some(3.));
+        }
+        let v = w.record(Some(3.));
+        assert_eq!(v.loss_pct, 0.);
+        assert_eq!(cadence(4, &v, false), 5)
+    }
+    #[test]
+    fn needs_confirmation_and_hold() {
+        let mut s = Selector::default();
+        let mut q = [
+            Quality {
+                cost: Some(120.),
+                samples: 12,
+                ..Default::default()
+            },
+            Quality {
+                cost: Some(30.),
+                samples: 12,
+                ..Default::default()
+            },
+        ];
+        let ok = [Some(1.); 2];
+        for _ in 0..2 {
+            assert!(s.decision(false, ok, &q, 3, 1).is_none());
+        }
+        assert_eq!(s.decision(false, ok, &q, 3, 3), Some("quality"));
+        s.switched(3);
+        q.swap(0, 1);
+        for t in 4..33 {
+            assert!(s.decision(true, ok, &q, 3, t).is_none())
+        }
+        for t in 33..35 {
+            assert!(s.decision(true, ok, &q, 3, t).is_none())
+        }
+        assert_eq!(s.decision(true, ok, &q, 3, 35), Some("quality"))
+    }
+    #[test]
+    fn fail_closed() {
+        let mut s = Selector::default();
+        let q = Default::default();
+        for t in 0..6 {
+            assert!(s.decision(false, [None, None], &q, 3, t).is_none())
+        }
+        assert_eq!(
+            s.decision(false, [None, Some(5.)], &q, 3, 6),
+            Some("outage")
+        );
+        s.switched(6);
+        assert!(s.decision(true, [Some(5.), None], &q, 3, 7).is_none());
+        assert!(s.decision(true, [Some(5.), None], &q, 3, 8).is_none());
+        assert_eq!(s.decision(true, [Some(5.), None], &q, 3, 9), Some("outage"))
+    }
+}

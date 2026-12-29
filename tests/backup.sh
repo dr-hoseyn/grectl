@@ -32,12 +32,27 @@ pid=$!
 sleep 2
 A health
 ip netns exec "$u" python3 tests/echo.py 8443
-ip -n "$b" link set gre1 down
+if [[ $1 == backup4 ]]; then
+ ip netns exec "$a" tc qdisc add dev gre1 root netem delay 65ms 5ms
+ for i in {1..30}; do
+   if A health | grep -q '"switch_reason": "quality"'; then break; fi
+   sleep 1
+ done
+ A health | grep '"switch_reason": "quality"'
+ ip netns exec "$a" tc qdisc del dev gre1 root
+ sleep 3
+else
+ ip -n "$b" link set gre1 down
+fi
 sleep 7
 A health | grep '"using_backup": true'
 ip netns exec "$u" python3 tests/echo.py 8443 10.77.1.1
 ip -n "$b" link set gre1 up
-sleep 6
+# Quality-based failback waits through the cooldown and rolling history.
+for i in {1..55}; do
+ if A health | grep -q '"using_backup": false'; then break; fi
+ sleep 1
+done
 A health | grep '"using_backup": false'
 ip netns exec "$u" python3 tests/echo.py 8443
 kill -TERM "$pid"

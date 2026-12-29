@@ -40,6 +40,8 @@ jobs:
           path: target/*.deb*
           if-no-files-found: error
       - run: |
+          sudo modprobe sch_netem || true
+          sudo bash tests/netns.sh quality
           sudo bash tests/netns.sh backup4
           sudo bash tests/netns.sh backup
           sudo bash tests/netns.sh

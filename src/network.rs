@@ -9,6 +9,10 @@ pub struct State {
     pub cfg: Config,
     #[serde(default)]
     pub using_backup: bool,
+    #[serde(default)]
+    pub learned_at: u64,
+    #[serde(default)]
+    pub rule_version: u8,
     pub mtu: u32,
     pub snapshot: Value,
     pub rules: Option<String>,
@@ -115,6 +119,7 @@ fn check_config(s: &State, c: &Config) -> Result<()> {
     old.mtu = c.mtu;
     old.failures = c.failures;
     old.interval = c.interval;
+    old.service_checks = c.service_checks;
     old.management_ports.clone_from(&c.management_ports);
     ensure!(
         old == *c,
@@ -145,7 +150,16 @@ fn sysctl(key: &str) -> String {
         .to_owned()
 }
 pub fn probe(c: &Config, size: Option<u32>) -> Result<f64> {
-    let mut a = vec!["-4", "-n", "-c", "1", "-W", "1", "-I", &c.name];
+    let mut a = vec![
+        "-4",
+        "-n",
+        "-c",
+        "1",
+        "-W",
+        if size.is_some() { "0.4" } else { "1" },
+        "-I",
+        &c.name,
+    ];
     let bytes = size.unwrap_or(56).to_string();
     a.extend(["-M", "do", "-s", &bytes]);
     let dst = c.peer.to_string();
@@ -237,6 +251,15 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         Err(e) => return Err(e),
     };
 
+    let learned_at = old
+        .as_ref()
+        .filter(|s| c.mtu.is_none() && s.cfg.mtu.is_none())
+        .map_or(0, |s| s.learned_at);
+    let mtu = if learned_at > 0 {
+        mtu.min(old.as_ref().unwrap().mtu)
+    } else {
+        mtu
+    };
     let existing = link(&c.name)?;
     let have_addr = if let Some(l) = &existing {
         let s = old
@@ -269,8 +292,10 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
             "external firewall changes; preserving table"
         );
     }
-    let edit =
-        before.is_some() != desired || old.as_ref().is_some_and(|s| s.cfg.forward != c.forward);
+    let edit = before.is_some() != desired
+        || old
+            .as_ref()
+            .is_some_and(|s| s.cfg.forward != c.forward || (desired && s.rule_version < 1));
     if !edit
         && have_addr
         && missing.is_empty()
@@ -363,6 +388,8 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
             &State {
                 cfg: c.clone(),
                 using_backup,
+                learned_at,
+                rule_version: 1,
                 mtu,
                 snapshot,
                 rules: after,
@@ -377,6 +404,27 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         return Err(e);
     }
     Ok(true)
+}
+pub fn adjust_mtu(c: &Config, path: &Path, mtu: u32, learned: bool) -> Result<()> {
+    let mut s = state(path)?.context("missing MTU owner")?;
+    ensure!(
+        s.cfg == *c && c.mtu.is_none() && (576..=c.effective_mtu(underlay(c)?.1)?).contains(&mtu),
+        "invalid adaptive MTU"
+    );
+    verify_link(&link(&c.name)?.context("link missing")?, &s)?;
+    let old = s.mtu;
+    ip(&["link", "set", &c.name, "mtu", &mtu.to_string()])?;
+    s.mtu = mtu;
+    s.snapshot["mtu"] = json!(mtu);
+    s.learned_at = if learned { crate::health::now() } else { 0 };
+    if let Err(e) = save(path, &s) {
+        if link(&c.name)?.is_some_and(|l| details(&l) == s.snapshot) {
+            ip(&["link", "set", &c.name, "mtu", &old.to_string()])?;
+        }
+        return Err(e);
+    }
+    crate::event("mtu_changed", &format!("{} {old} -> {mtu}", c.name));
+    Ok(())
 }
 pub fn switch(c: &Config, path: &Path, backup: bool) -> Result<()> {
     let mut s = state(path)?.context("no primary state")?;
