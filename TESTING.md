@@ -1,5 +1,26 @@
 # Test and performance report
 
+## Release 0.7.1
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52618877891) built commit 5bf381a. The SHA-256 of the amd64 package is `462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5`. All 26 Rust tests and 21 Python tests passed, with Clippy warnings treated as errors. The following integration checks use disposable Linux namespaces. The paired VPS comparison below remains the 0.7.0 trial. No additional WAN load was generated for this maintenance release.
+
+- Rust tests cover rate conversion, independent RX and TX peaks, counter resets, sampling gaps, expiry and the Prometheus labels. The Linux traffic test requires both an observed dashboard window and exported rates.
+- Calibration tests cover pressure and clock checks, endpoint changes, cache reuse, opt-out and input validation. The installed helper test uses a real service health report, a simulated recent ingress report and live GRE peers. A second invocation must reuse the cache. It invokes the automatic code path without waiting for the timer.
+- The package test installs the prior 0.7.0 release, exercises a deliberate verification failure, checks rollback and retries the upgrade. The installer, backup, port forwarding and load checks remain in the same workflow.
+
+### Sparse port list
+
+A local plan comparison used `examples/iran.toml` with its forwarding section replaced by a single `both` rule. The input was every second port starting at 30000, without destination translation or a backup. The two builds were 0357e2c and 5bf381a. Sizes count UTF-8 bytes in the decoded `nft_batch_for_new_table` field. Counts include the forwarding guard drop rules for both protocols.
+
+| Ports | Previous bytes | Grouped bytes | Previous guards | Grouped guards |
+|---:|---:|---:|---:|---:|
+| 1 | 1836 | 1836 | 2 | 2 |
+| 32 | 33766 | 3162 | 64 | 2 |
+| 128 | 132646 | 7194 | 256 | 2 |
+| 1024 | 1055526 | 51910 | 2048 | 16 |
+
+The Linux integration test adds the same 1024-port list alongside the example rules, checks a second apply, sends TCP and UDP at group boundaries and verifies that adjacent unlisted ports cannot reach listening services. The size reduction concerns rule text and rule counts. It does not measure throughput or imply a proportional reduction in kernel memory.
+
 ## Release 0.7.0
 
 ### Verification

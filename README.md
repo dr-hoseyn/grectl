@@ -1,6 +1,6 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.0)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.1)
 
 ## One command per server
 
@@ -10,16 +10,16 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.0/grectl_0.7.0_amd64.deb -o grectl.deb; echo '67420c095c526cff58dfbf16addc258b85221d572e04b7f6b72522a29932cb56  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.1/grectl_0.7.1_amd64.deb -o grectl.deb; echo '462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.0/grectl_0.7.0_amd64.deb -o grectl.deb; echo '67420c095c526cff58dfbf16addc258b85221d572e04b7f6b72522a29932cb56  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.1/grectl_0.7.1_amd64.deb -o grectl.deb; echo '462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
-From a healthy packaged v0.6.0 installation run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
+From a healthy packaged v0.6.0 or v0.7.0 installation run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.0; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '67420c095c526cff58dfbf16addc258b85221d572e04b7f6b72522a29932cb56  0.7.0.deb' | sha256sum -c -; dpkg-deb -x 0.7.0.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.0.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.1; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5  0.7.1.deb' | sha256sum -c -; dpkg-deb -x 0.7.1.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.1.deb 0.5.0.deb)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
@@ -34,9 +34,21 @@ bash setup.sh iran --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8
 
 Run `sudo grectl dashboard` for per-interface RX/TX from the local host's perspective, the target split, conntrack use, per-core CPU load, kernel errors and congestion indicators. Do not add WAN and GRE byte counts together. The same payload can appear on both. `sudo grectl profile` reports RTT and loss windows of 10, 60 and 900 seconds. Short windows containing very few samples can be noisy. `sudo grectl history` returns JSON summaries stored once per minute in 168 rotating UTC hour files under /var/lib/grectl. A restart resets the in-memory windows. Empty periods have no records.
 
+### Large port lists in 0.7.1
+
+The manager groups unchanged port numbers and forwarding guards in anonymous nftables sets with at most 128 ranges per rule. It coalesces adjacent mappings only when their protocols and destination offsets match. Management exclusions and collision checks still run before grouping. Existing managed tables migrate on reconciliation. Operator edits cause a conflict rather than an overwrite. Grouped counters cover the whole group. See the [rule counts and verification](TESTING.md#sparse-port-list).
+
+### Observed traffic in 0.7.1
+
+`sudo grectl dashboard --once` uses the daemon's last complete interval for its first RX/TX rates, with a dash while waiting for the first sample. Subsequent interactive frames show live deltas. The passive series uses counters on each GRE interface. It includes all traffic crossing that interface, including probes. No additional connections or packets are needed. RX and TX always use the local interface's perspective. At ingress RX normally includes downloads from the remote service. Do not add a tunnel rate to the physical NIC rate.
+
+`sudo grectl profile` exposes `adaptive.observed` with the latest completed interval and independent maxima for RX and TX over the preceding 15 minutes. A window spans at least 10 seconds, with exact duration in `interval_ms`. The two maxima may come from different windows. A reset, missing counter, sampling gap above 75 seconds or daemon restart clears the in-memory series. The minute history includes the latest observations. These measurements reflect offered load and do not determine the maximum possible link speed.
+
+Prometheus output from `sudo grectl metrics` includes `grectl_path_observed_bits_per_second` and `grectl_path_peak_bits_per_second`, labeled by path and direction. Missing measurements are omitted. The active transfer estimates below are displayed separately.
+
 ### Directional path samples
 
-Packaged installs with the resource timer active coordinate a short measurement at the UTC minute boundary. Keep both clocks synchronized. The service side listens on its primary inner TCP port 49472 for up to 16 seconds per tick. The ingress initiates the check on a recent healthy report. A temporary data listener on TCP 49473 uses the appropriate outer address for a direct measurement or the service inner address for a GRE measurement. These two ports must be free on the service side. The helper does not change firewall policy. It accepts the configured source address and checks a per-session random token sent over GRE. GRE provides no encryption or peer authentication. Restrict access to your peer. For deployments where active measurements are unsuitable, create `/etc/grectl/gre1.no-calibration` on both hosts before setup, or set `service_checks = false` to disable the other active service tests too.
+Packaged installs with the resource timer active coordinate a short measurement at the UTC minute boundary. Keep both clocks synchronized. The service side listens on its primary inner TCP port 49472 for up to 16 seconds per tick. Both sides require a healthy report no more than 30 seconds old. A paused service check or known conntrack usage at 90% or higher suppresses scheduled samples. A temporary data listener on TCP 49473 uses the appropriate outer address for a direct measurement or the service inner address for a GRE measurement. These two ports must be free on the service side. The helper does not change firewall policy. It accepts the configured source address and checks a per-session random token sent over GRE. GRE provides no encryption or peer authentication. Restrict access to your peer. For deployments where active measurements are unsuitable, create `/etc/grectl/gre1.no-calibration` on both hosts before setup, or set `service_checks = false` to disable the other active service tests too.
 
 For each path the helper tries direct TCP and GRE, plus separate BBR and CUBIC sockets over the primary GRE link where supported. The transfer limit is 4 MiB per direction per trial, up to 48 MiB for two paths or 160 MiB for nine, excluding protocol overhead and retries by TCP. Each invocation has a 50-second limit. A missing responder or port conflict can leave gaps. A failed initial calibration can retry after five minutes. A valid sample normally lasts six hours between checks, reduced to 30 minutes on congestion or warnings. The manager ignores samples older than seven hours or with mismatched endpoints. Disablement stops future measurements. Delete `/var/lib/grectl/gre1.capacity` to discard the current file immediately.
 
@@ -88,7 +100,7 @@ The controller learns a per-path mean RTT for each UTC hour with exponential smo
 
 ## Automatic monitoring
 
-- Run `sudo grectl dashboard` for rates, RTT, jitter, loss, MTU, drops, host CPU and process memory. The first frame has no rate history. Use `sudo grectl profile` for JSON, `sudo grectl metrics` for Prometheus and `sudo grectl health` for the latest report. Health exit status measures tunnel reachability. Inspect `service.ok` separately.
+- Run `sudo grectl dashboard` for rates, RTT, jitter, loss, MTU, drops, host CPU and process memory. The first frame shows the latest complete rate window when available. Use `sudo grectl profile` for JSON, `sudo grectl metrics` for Prometheus and `sudo grectl health` for the latest report. Health exit status measures tunnel reachability. Inspect `service.ok` separately.
 - A default 4-second probe interval becomes 1 second after a missed active-path probe or warning, 2 seconds during high variation and 5 seconds on a stable path. Route Netlink events trigger early checks. Link counters come from RTNETLINK when available, with sysfs as a fallback. Periodic audits run every 20 seconds, or every 4 seconds without Netlink. Configuration changes still use iproute2 and nftables.
 - DF probes start at the local MTU budget. Two failed large probes with small packets still succeeding trigger a search for a smaller working size. After five minutes grectl briefly tests the ceiling again and rolls back on failure. Set a top-level `mtu` to disable discovery. Forwarded TCP handshakes use route-based MSS clamping.
 - Ingress tries one configured destination TCP port per round, normally rotating at intervals of at least 15 seconds. The handshake sends no application data but may appear in service logs. Set top-level `service_checks = false` for sensitive or single-client services. By default UDP uses passive translated reply counters that reset on table replacement. Silence is inconclusive. A recent successful TCP check can favor an alternate when the active path failed the same destination check. A differing TCP result triggers a separate test on the same port after at least three seconds. Switching on service health requires the second failure, an available alternative and three qualifying monitor cycles. Check `service_paths` and `active` in the health report.
