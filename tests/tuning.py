@@ -8,7 +8,11 @@ from types import SimpleNamespace
 
 spec = importlib.util.spec_from_file_location("tune", "packaging/tune.py")
 t = importlib.util.module_from_spec(spec)
-sys.modules["fcntl"] = __import__("unittest.mock", fromlist=["Mock"]).Mock() if sys.platform=="win32" else __import__("fcntl")
+sys.modules["fcntl"] = (
+    __import__("unittest.mock", fromlist=["Mock"]).Mock()
+    if sys.platform == "win32"
+    else __import__("fcntl")
+)
 spec.loader.exec_module(t)
 
 
@@ -25,81 +29,105 @@ class Tests(unittest.TestCase):
             self.assertEqual(t.conntrack_target({}, 8192, base), {})
             count.write_text("60000")
             self.assertEqual(t.conntrack_target({}, 1024, base), {})
-            self.assertEqual(t.conntrack_target({}, 8192, base), {str(limit):"81920"})
+            self.assertEqual(t.conntrack_target({}, 8192, base), {str(limit): "81920"})
             limit.write_text("66000")
             self.assertEqual(t.conntrack_target({}, 8192, base), {})
 
     def test_pressure(self):
-        self.assertTrue(t.pressure([0,0,0],[6000000,0,0],300))
-        self.assertTrue(t.pressure([0,0,0],[1,1,9],300))
-        self.assertFalse(t.pressure([22,0,0],[1,1,9],300))
-        self.assertFalse(t.pressure([1,1,1],[20,1,1],300))
+        self.assertTrue(t.pressure([0, 0, 0], [6000000, 0, 0], 300))
+        self.assertTrue(t.pressure([0, 0, 0], [1, 1, 9], 300))
+        self.assertFalse(t.pressure([22, 0, 0], [1, 1, 9], 300))
+        self.assertFalse(t.pressure([1, 1, 1], [20, 1, 1], 300))
+
+    def test_udp(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            (base / "udp_rmem_min").write_text("4096")
+            (base / "udp_wmem_min").write_text("65536")
+            self.assertEqual(t.udp_limits({}, 8192, False, base), {})
+            self.assertEqual(
+                t.udp_limits({}, 8192, True, base), {str(base / "udp_rmem_min"): "16384"}
+            )
+            self.assertEqual(t.steer([0, 1, 2], [96, 50, 5]), [1, 2])
+            self.assertEqual(t.steer([0, 1], [96, 5]), [0, 1])
 
     def test_auto(self):
-        self.assertEqual(t.limits("auto",8,8192),32)
-        self.assertEqual(t.limits("auto",8,4096),16)
-        self.assertEqual(t.limits("auto",8,2048),8)
-        self.assertEqual(t.limits("auto",4,8192),16)
-        self.assertEqual(t.limits("balanced",16,8192),0)
+        self.assertEqual(t.limits("auto", 8, 8192), 32)
+        self.assertEqual(t.limits("auto", 8, 4096), 16)
+        self.assertEqual(t.limits("auto", 8, 2048), 8)
+        self.assertEqual(t.limits("auto", 4, 8192), 16)
+        self.assertEqual(t.limits("balanced", 16, 8192), 0)
         self.assertEqual(t.mask(range(8)), "000000ff")
-        self.assertEqual(t.mask([0,33]), "00000002,00000001")
+        self.assertEqual(t.mask([0, 33]), "00000002,00000001")
 
     def test_cgroup(self):
         with tempfile.TemporaryDirectory() as d:
-            base=Path(d)
-            group=base/"slice"/"service"
+            base = Path(d)
+            group = base / "slice" / "service"
             group.mkdir(parents=True)
-            (group/"cpu.max").write_text("max 100000")
-            (group.parent/"cpu.max").write_text("150000 100000")
-            (group/"memory.max").write_text(str(2048*1048576))
-            self.assertEqual(t.budget(range(16),32768,"0::/slice/service",base),(1.5,2048))
-            self.assertEqual(t.limits("auto",0.5,1024),0)
-            self.assertEqual(t.limits("auto",2,8192),8)
+            (group / "cpu.max").write_text("max 100000")
+            (group.parent / "cpu.max").write_text("150000 100000")
+            (group / "memory.max").write_text(str(2048 * 1048576))
+            self.assertEqual(t.budget(range(16), 32768, "0::/slice/service", base), (1.5, 2048))
+            self.assertEqual(t.limits("auto", 0.5, 1024), 0)
+            self.assertEqual(t.limits("auto", 2, 8192), 8)
 
     def test_legacy(self):
         with tempfile.TemporaryDirectory() as d:
-            base=Path(d)
-            (base/"memory").mkdir()
-            (base/"cpu").mkdir()
-            (base/"memory"/"memory.limit_in_bytes").write_text(str(1024*1048576))
-            (base/"cpu"/"cpu.cfs_quota_us").write_text("200000")
-            (base/"cpu"/"cpu.cfs_period_us").write_text("100000")
-            self.assertEqual(t.budget(range(16),32768,"2:cpu:/\n1:memory:/",base),(2,1024))
+            base = Path(d)
+            (base / "memory").mkdir()
+            (base / "cpu").mkdir()
+            (base / "memory" / "memory.limit_in_bytes").write_text(str(1024 * 1048576))
+            (base / "cpu" / "cpu.cfs_quota_us").write_text("200000")
+            (base / "cpu" / "cpu.cfs_period_us").write_text("100000")
+            self.assertEqual(t.budget(range(16), 32768, "2:cpu:/\n1:memory:/", base), (2, 1024))
 
     def test_restore_and_operator_changes(self):
         with tempfile.TemporaryDirectory() as d:
-            t.STATE = Path(d)/"state"
-            cc = Path(d)/"cc"
+            t.STATE = Path(d) / "state"
+            cc = Path(d) / "cc"
             cc.write_text("cubic")
             state = {}
-            t.update(state,str(cc),"bbr")
-            t.update(state,str(cc),"bbr")
+            t.update(state, str(cc), "bbr")
+            t.update(state, str(cc), "bbr")
             t.restore(state)
-            self.assertEqual(t.read(cc),"cubic")
-            t.update(state,str(cc),"bbr")
+            self.assertEqual(t.read(cc), "cubic")
+            t.update(state, str(cc), "bbr")
             cc.write_text("reno")
-            t.update(state,str(cc),"bbr")
+            t.update(state, str(cc), "bbr")
             t.restore(state)
-            self.assertEqual(t.read(cc),"reno")
+            self.assertEqual(t.read(cc), "reno")
 
     def simulate(self, correct):
-        installed=[]
-        def run(argv,**kwargs):
-            cmd=argv[0]
-            rc=int(cmd in ("dpkg-query","modinfo","systemd-detect-virt"))
-            output=""
-            if argv[:2]==["apt-get","download"]:
-                (Path(kwargs["cwd"])/"test.deb").touch()
-            if cmd=="dpkg-deb":
-                output="./usr/lib/modules/"+("6.8-test" if correct else "6.7-old")+"/kernel/net/ipv4/tcp_bbr.ko.zst"
-            if argv[:2]==["apt-get","install"]:
+        installed = []
+
+        def run(argv, **kwargs):
+            cmd = argv[0]
+            rc = int(cmd in ("dpkg-query", "modinfo", "systemd-detect-virt"))
+            output = ""
+            if argv[:2] == ["apt-get", "download"]:
+                (Path(kwargs["cwd"]) / "test.deb").touch()
+            if cmd == "dpkg-deb":
+                output = (
+                    "./usr/lib/modules/"
+                    + ("6.8-test" if correct else "6.7-old")
+                    + "/kernel/net/ipv4/tcp_bbr.ko.zst"
+                )
+            if argv[:2] == ["apt-get", "install"]:
                 installed.append(argv)
-            return SimpleNamespace(returncode=rc,stdout=output)
-        with patch.object(t,"load_bbr",side_effect=[False,True]), patch.object(t.os,"uname",create=True,return_value=SimpleNamespace(release="6.8-test")), patch.object(t.subprocess,"run",side_effect=run):
-            self.assertEqual(t.install_bbr(),correct)
-            self.assertEqual(len(installed),int(correct))
+            return SimpleNamespace(returncode=rc, stdout=output)
+
+        with (
+            patch.object(t, "load_bbr", side_effect=[False, True]),
+            patch.object(
+                t.os, "uname", create=True, return_value=SimpleNamespace(release="6.8-test")
+            ),
+            patch.object(t.subprocess, "run", side_effect=run),
+        ):
+            self.assertEqual(t.install_bbr(), correct)
+            self.assertEqual(len(installed), int(correct))
             if correct:
-                self.assertIn("--no-remove",installed[0])
+                self.assertIn("--no-remove", installed[0])
 
     def test_missing_module(self):
         self.simulate(True)
@@ -108,7 +136,10 @@ class Tests(unittest.TestCase):
         self.simulate(False)
 
     def test_existing_bbr(self):
-        with patch.object(t,"load_bbr",return_value=True), patch.object(t.subprocess,"run") as run:
+        with (
+            patch.object(t, "load_bbr", return_value=True),
+            patch.object(t.subprocess, "run") as run,
+        ):
             self.assertTrue(t.install_bbr())
             run.assert_not_called()
 

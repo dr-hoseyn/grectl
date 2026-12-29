@@ -301,34 +301,104 @@ def get_json_config(s):
     return data.encode()
 
 
-def update():
-    info = json.load(
-        urllib.request.urlopen(
-            "https://api.github.com/repos/dr-hoseyn/grectl/releases/latest", timeout=20
-        )
-    )
+def release_info(endpoint):
+    with urllib.request.urlopen(
+        "https://api.github.com/repos/dr-hoseyn/grectl/releases/" + endpoint, timeout=20
+    ) as r:
+        return json.load(r)
+
+
+def download(info, directory):
     tag = info["tag_name"]
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-        raise ValueError("Bad release")
-    if call(
-        "dpkg", "--compare-versions", tag[1:], "gt", get("grectl", "--version").strip(), check=False
-    ).returncode:
-        print("Already current")
-        return
+        raise ValueError("Invalid version")
     name = "grectl_" + tag[1:] + "_amd64.deb"
     asset = next(x for x in info["assets"] if x["name"] == name)
-    if input("Install " + tag + "? Type YES: ") != "YES":
-        return
+    with urllib.request.urlopen(
+        "https://github.com/dr-hoseyn/grectl/releases/download/" + tag + "/" + name, timeout=60
+    ) as r:
+        data = r.read(32 * 1024 * 1024)
+    if "sha256:" + hashlib.sha256(data).hexdigest() != asset.get("digest"):
+        raise ValueError("Release digest mismatch")
+    f = directory / name
+    atomic(f, data)
+    return f
+
+
+def verify_service(version, prior):
+    if get("grectl", "--version").strip() != version:
+        raise ValueError("Unexpected installed version")
+    started = int(time.time())
+    call("systemctl", "daemon-reload")
+    call("systemctl", "restart", unit)
+    for _ in range(35):
+        time.sleep(1)
+        try:
+            h = health()
+            if h.get("started", 0) < started or h.get("checked", 0) < started or not good():
+                continue
+            if h.get("backup_error") and not prior.get("backup_error"):
+                continue
+            if prior["service"]["ok"] is True and h["service"]["ok"] is not True:
+                continue
+            call("systemctl", "is-active", "--quiet", unit)
+            return
+        except (ValueError, OSError):
+            continue
+    raise RuntimeError("New service failed health checks")
+
+
+def transaction(candidate, previous):
+    if not (root / "gre1.setup").exists() or not good():
+        raise ValueError("A healthy packaged installation is required")
+    old = get("grectl", "--version").strip()
+    for deb in (previous, candidate):
+        if get("dpkg-deb", "-f", str(deb), "Package").strip() != "grectl":
+            raise ValueError("Unexpected package")
+    if get("dpkg-deb", "-f", str(previous), "Version").strip() != old:
+        raise ValueError("No matching rollback package")
+    version = get("dpkg-deb", "-f", str(candidate), "Version").strip()
+    call("dpkg", "--compare-versions", version, "gt", old)
+    prior = health()
+    backup = root / "upgrade"
+    backup.mkdir(mode=0o700, exist_ok=True)
+    data = cfg.read_bytes()
+    atomic(backup / "gre1.toml", data)
+    rollback = backup / "previous.deb"
+    atomic(rollback, previous.read_bytes())
+    call("grectl", "config", "validate")
+    try:
+        call("apt-get", "install", "-y", "--no-remove", str(candidate))
+        verify_service(version, prior)
+    except (Exception, KeyboardInterrupt):
+        print("Upgrade failed. Restoring", old, file=sys.stderr)
+        if cfg.read_bytes() != data:
+            raise RuntimeError("Concurrent configuration edit preserved. Inspect upgrade backup")
+        call("apt-get", "install", "-y", "--allow-downgrades", "--no-remove", str(rollback))
+        verify_service(old, prior)
+        raise
+
+
+def update(confirm=True, local=None):
+    if local is None:
+        info = release_info("latest")
+        current = get("grectl", "--version").strip()
+        if call(
+            "dpkg", "--compare-versions", info["tag_name"][1:], "gt", current, check=False
+        ).returncode:
+            print("Already current")
+            return
+        if confirm and input("Install " + info["tag_name"] + "? Type YES: ") != "YES":
+            return
     with tempfile.TemporaryDirectory() as d:
-        f = Path(d) / name
-        with urllib.request.urlopen(
-            "https://github.com/dr-hoseyn/grectl/releases/download/" + tag + "/" + name, timeout=60
-        ) as r:
-            f.write_bytes(r.read(32 * 1024 * 1024))
-        if "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest() != asset.get("digest"):
-            raise ValueError("Package checksum mismatch")
-        call("apt-get", "install", "-y", "--no-remove", str(f))
-        call("grectl-setup", "upgrade")
+        if local is None:
+            candidate = download(info, Path(d))
+            previous = download(release_info("tags/v" + current), Path(d))
+        else:
+            candidate, previous = map(lambda f: Path(f).resolve(), local)
+        with open("/run/grectl-install.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            transaction(candidate, previous)
 
 
 def menu():
@@ -370,6 +440,10 @@ if __name__ == "__main__":
         sys.exit("Use sudo")
     if sys.argv[1] == "preflight":
         preflight(sys.argv[2])
+    elif sys.argv[1] == "update":
+        update(False)
+    elif sys.argv[1] == "update-local":
+        update(False, sys.argv[2:])
     elif sys.argv[1] == "doctor":
         doctor()
     else:

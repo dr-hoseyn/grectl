@@ -132,6 +132,55 @@ def features(name):
     }
 
 
+def steer(cpus, loads):
+    usable = [i for i in cpus if i < len(loads) and loads[i] < 95]
+    return usable if len(usable) >= 2 else cpus
+
+
+def udp_limits(state, ram, pressure, base=NET):
+    targets = {}
+    for name in ("udp_rmem_min", "udp_wmem_min"):
+        path = base / name
+        try:
+            original = int(state.get(str(path), {}).get("initial") or read(path))
+            limit = 16384 if ram >= 8192 else 8192
+            if pressure and ram >= 2048 and original < limit:
+                targets[str(path)] = str(limit)
+        except (OSError, ValueError):
+            continue
+    return targets
+
+
+def feedback():
+    try:
+        h = json.loads((ROOT / "gre1.health").read_text())
+        if not 0 <= time.time() - h["checked"] < 90:
+            return [], False
+        loads = h.get("adaptive", {}).get("cores", [])
+        lines = [
+            l.split()
+            for l in Path("/proc/net/snmp").read_text().splitlines()
+            if l.startswith("Udp:")
+        ]
+        values = dict(zip(*lines))
+        errors = sum(int(values[k]) for k in ("RcvbufErrors", "SndbufErrors"))
+        file = ROOT / "udp.state"
+        prev = json.loads(file.read_text()) if file.exists() else {}
+        boot = read(Path("/proc/sys/kernel/random/boot_id"))
+        busy = prev.get("boot") == boot and errors > prev.get("errors", errors)
+        until = (
+            time.monotonic() + 120
+            if busy
+            else prev.get("until", 0)
+            if prev.get("boot") == boot
+            else 0
+        )
+        save(file, dict(boot=boot, errors=errors, until=until))
+        return loads, time.monotonic() < until
+    except (OSError, ValueError, TypeError, KeyError):
+        return [], False
+
+
 def hardware(profile, cpus, capacity, ram, restoring=False):
     # Restrict adjustments to grectl single-queue GRE devices. Never change WAN NIC flags.
     path = ROOT / "queues.state"
@@ -391,7 +440,8 @@ def conntrack_target(state, ram, base=Path("/proc/sys/net/netfilter")):
 def apply(profile, bbr, state, refresh=False):
     cpus, capacity, ram = resources()
     cap = limits(profile, capacity, ram)
-    busy = hardware(profile, cpus, capacity, ram)
+    loads, udp_pressure = feedback() if profile == "auto" else ([], False)
+    busy = hardware(profile, steer(cpus, loads), capacity, ram)
     if busy and profile == "auto" and cap and ram >= 4096 and capacity >= 4:
         cap = max(cap, min(cap + 8, ram // 256, 40))
     print(
@@ -407,6 +457,8 @@ def apply(profile, bbr, state, refresh=False):
         cap or "unchanged",
     )
     desired = conntrack_target(state, ram) if profile == "auto" else {}
+    if profile == "auto":
+        desired.update(udp_limits(state, ram, udp_pressure))
     if refresh:
         if str(CC) in state:
             desired[str(CC)] = state[str(CC)]["set"]
@@ -451,6 +503,7 @@ def main(args):
         if args == ["restore"]:
             restore(state)
             hardware("balanced", [], 0, 0, True)
+            (ROOT / "udp.state").unlink(missing_ok=True)
             PROFILE.unlink(missing_ok=True)
             STATE.unlink(missing_ok=True)
             return

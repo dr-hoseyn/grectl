@@ -38,6 +38,24 @@ class Tests(unittest.TestCase):
         t.start()
         self.addCleanup(t.stop)
 
+    def test_update_rollback(self):
+        old = adm.root / "old.deb"
+        new = adm.root / "new.deb"
+        old.write_bytes(b"old")
+        new.write_bytes(b"new")
+        with (
+            patch.object(adm, "get", side_effect=["0.5.0", "grectl", "grectl", "0.5.0", "0.6.0"]),
+            patch.object(
+                adm, "verify_service", side_effect=[RuntimeError("new failed"), None]
+            ) as healthcheck,
+        ):
+            with self.assertRaises(RuntimeError):
+                adm.transaction(new, old)
+            self.assertEqual([x.args[0] for x in healthcheck.call_args_list], ["0.6.0", "0.5.0"])
+        self.assertIn("--allow-downgrades", adm.call.call_args.args)
+        self.assertEqual((adm.root / "upgrade" / "gre1.toml").read_bytes(), self.old)
+        self.assertEqual((adm.root / "upgrade" / "previous.deb").read_bytes(), b"old")
+
     def test_apply_and_backup(self):
         adm.apply_candidate(self.old, self.new)
         self.assertEqual(adm.cfg.read_bytes(), self.new)
