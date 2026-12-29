@@ -44,6 +44,10 @@ Choose one of these commands. The second argument controls BBR. The helper loads
 
 For example, eight CPUs with 4 GiB yields 16 MiB. A two-CPU quota with 16 GiB yields 8 MiB. No buffer is preallocated by the helper. Existing larger ceilings stay in place. If the allocation shrinks, previously raised values can be lowered to the new target or restored to the original ceiling. Inspect the timer with `systemctl status grectl-refresh.timer`.
 
+## Connection tracking
+
+The auto profile checks the host conntrack table when applied and at each five-minute refresh. If usage reaches 80% and the current limit matches the bucket count, grectl may make one increase of up to 25%. A conservative sizing estimate limits the new entry count to 2% of effective RAM at 1 KiB per entry. This heuristic cannot guarantee actual memory usage. The helper skips unknown or larger limits and keeps its increase until profile change, restore or reboot. An operator change after tuning takes precedence. Choose balanced if you manage these limits separately. See `sudo grectl profile` for current count, limit, percentage and alerts.
+
 ## Measure before selecting throughput
 
 Compare balanced and throughput with the same BBR choice. Test one and eight streams in both directions. Check latency, loss and CPU per core under the same load. A single stream is not guaranteed to use all cores. Run `sudo bash tests/netns.sh compare` on a disposable Linux VM after building to exercise manual, managed, BBR-only, auto and throughput modes. Raw results are in bench-results. Shared-runner results cannot predict performance on a specific relay or WAN.

@@ -1,6 +1,6 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.3.0)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.4.0)
 
 ## One command per server
 
@@ -10,13 +10,19 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.3.0/grectl_0.3.0_amd64.deb -o grectl.deb; echo 'b35e8478b7f9f37c3b85c9ba209c24f207496dd7d74c0f776a914e84e5900b3e  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.3.0/grectl_0.3.0_amd64.deb -o grectl.deb; echo 'b35e8478b7f9f37c3b85c9ba209c24f207496dd7d74c0f776a914e84e5900b3e  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
-To preview without applying network changes, add `--print` immediately before the final closing parenthesis. This still installs the package. Run `sudo grectl-setup foreign` or `sudo grectl-setup iran` locally to apply. Use `sudo grectl-setup tune` to revisit performance settings later.
+For an existing packaged installation run the following command on each host. It keeps the configuration and restarts the manager.
+
+```bash
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.4.0/grectl_0.4.0_amd64.deb -o grectl.deb; echo '2b4b0d37484789ae715f31478d5d16c96a3ad5055d181e822bc76787dbe8e36c  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup upgrade)
+```
+
+Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
 
 Enter the **other** server's primary IPv4 and optional backup IPv4 or IPv6 on each host. On ingress enter a list like `tcp:443:8443,both:8000-8100`. Use `--ssh-port N` to reserve a custom management port. Explicit arguments skip prompts. Preview an ingress configuration without installing anything with the following command.
 
@@ -36,7 +42,17 @@ inner = "10.77.1.1"
 peer = "10.77.1.2"
 ```
 
-In run mode the ingress switches new forwarded connections after three consecutive primary misses and a successful backup probe. It returns after three consecutive primary successes, or immediately if backup is unavailable and primary responds. Existing connections may need to reconnect. Use `grectl health` on ingress to check using_backup and both RTTs. Allow GRE on both paths and ICMP between both inner pairs. Adding or removing backup settings requires removing the old instance with its original config first. Reserve the secondary device name ending in _b.
+In run mode the ingress checks both paths in parallel. Three consecutive misses by default and a responding alternate path trigger emergency switching, even during cooldown. For slower degradation the manager scores the latest 12 samples using mean RTT in ms + twice the mean absolute change between successful RTTs + 5 per percentage point of loss. Switching requires at least eight samples on each path, three consecutive wins, no higher loss and a score improvement above both 25% and 15 points. After a switch, quality decisions pause for 30 seconds. Primary can win again within 5% plus two points of the backup score.
+
+Only new forwarded flows switch. Existing TCP sessions may need to reconnect and UDP flows may retain a NAT mapping until timeout. Allow GRE on both paths and ICMP between both inner pairs. Adding or removing backup settings requires removing the old instance with its original config first. Reserve the secondary device name ending in `_b`.
+
+## Automatic monitoring
+
+- Run `sudo grectl dashboard` for rates, RTT, jitter, loss, MTU, drops, host CPU and process memory. The first frame has no rate history. Use `sudo grectl profile` for JSON, `sudo grectl metrics` for Prometheus and `sudo grectl health` for the latest report. Health exit status measures tunnel reachability. Inspect `service.ok` separately.
+- A default 4-second probe interval becomes 2 seconds during failure or high variation and 5 seconds on a stable path. Route Netlink events trigger early checks. Periodic audits run every 20 seconds, or every 4 seconds without Netlink. Configuration changes still use iproute2 and nftables.
+- DF probes start at the local MTU budget. Two failed large probes with small packets still succeeding trigger a search for a smaller working size. After five minutes grectl briefly tests the ceiling again and rolls back on failure. Set a top-level `mtu` to disable discovery. Forwarded TCP handshakes use route-based MSS clamping.
+- Ingress tries one configured destination TCP port per round, rotating at intervals of at least 15 seconds. The handshake sends no application data but may appear in service logs. Set top-level `service_checks = false` for sensitive or single-client services. UDP uses passive translated reply counters that reset on table replacement. Silence is inconclusive. Service checks alone never trigger failover.
+- At 80% conntrack utilization the profile warns. At 90% it pauses optional TCP checks. The auto tuner can raise the host limit once when it equals the bucket count and usage reaches 80%. Growth is capped at 25%, budgeting 1 KiB per entry within 2% of effective RAM. No session flushing or timeout changes. This limit can affect other services. An existing limit equal to the bucket count is indistinguishable from a default. Use the balanced profile to disable this adjustment.
 
 ## Architecture
 

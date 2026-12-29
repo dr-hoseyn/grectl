@@ -1,6 +1,24 @@
 # Test and performance report
 
-## Measured lab sample
+## Release 0.4.0
+
+[Ubuntu 24.04 verification](https://github.com/dr-hoseyn/grectl/actions/runs/52601655666) tested commit 82e2b42. A shared Linux runner with 4 logical CPUs hosted three isolated network namespaces. The ingress and service shared the same kernel. These short measurements cannot predict international throughput or sustained performance.
+
+- Debian install, repeat setup, simulated legacy state upgrade, systemd restart, BBR, restoration and removal on both roles. The checksum test intentionally corrupts a copy and requires rejection.
+- Loss of ICMP packets above 1410 bytes forced a reduction from MTU 1476 to 1400. The destination counted at least 600 SYN packets with MSS at most 1360. Twelve workers checked 600 TCP and 600 UDP exchanges and verified the translated address and port.
+- The IPv4 backup test delayed the primary by 65 ms with 5 ms variation. The IPv6 backup test took the primary offline. Both required a working backup and recovery to primary. The lab also tests link recreation, live configuration reload and preservation of manual changes.
+
+Each iperf3 cell below is one two-second receiver sample. TCP values are Gbit/s. UDP values are percent lost at 10 Mbit/s for two payload sizes. The parallel tests use eight streams. Optional service checks are disabled during iperf3 to avoid occupying its listener.
+
+| Mode | TCP forward | TCP reverse | Eight forward | Eight reverse | UDP 1200 B | UDP 128 B |
+|---|---:|---:|---:|---:|---:|---:|
+| manual | 17.13 | 18.12 | 45.23 | 48.93 | 0.00 | 0.00 |
+| managed | 16.85 | 17.45 | 43.95 | 46.67 | 0.00 | 0.00 |
+| bbr | 16.35 | 16.11 | 44.41 | 43.62 | 0.00 | 0.00 |
+| auto | 16.52 | 15.55 | 44.96 | 38.53 | 0.00 | 0.00 |
+| tuned | 9.77 | 21.76 | 44.62 | 37.04 | 0.00 | 0.00 |
+
+## Earlier measured lab sample
 
 [Ubuntu CI run 52563622312](https://github.com/dr-hoseyn/grectl/actions/runs/52563622312) at commit bd98008, using three network namespaces on a shared GitHub runner. The same kernel, veth topology, 1476-byte GRE MTU and generated nftables rules were used for each variant. First, iproute2 configured GRE manually. The test then recreated GRE with the two managers active. iperf3 ran once per mode for two seconds each.
 
