@@ -80,6 +80,12 @@ impl Health {
             "grectl_capacity_weighting_available {}\n",
             u8::from(crate::capacity::usable(&self.adaptive))
         ));
+        for (i, err) in self.path_errors.iter().enumerate() {
+            s.push_str(&format!(
+                "grectl_path_blocked{{path=\"{i}\"}} {}\n",
+                u8::from(err.is_some())
+            ));
+        }
         for (i, q) in self.quality.iter().enumerate() {
             if q.samples == 0 {
                 continue;

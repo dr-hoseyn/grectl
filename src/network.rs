@@ -489,7 +489,46 @@ pub fn switch(c: &Config, path: &Path, backup: usize, share: Option<(usize, u8)>
     }
     result
 }
-pub fn delete(c: &Config, path: &Path) -> Result<()> {
+fn only_down(mut live: Value, saved: &Value) -> bool {
+    if live["up"] != false || saved["up"] != true {
+        return false;
+    }
+    live["up"] = json!(true);
+    live == *saved
+}
+
+pub fn primary_disabled(c: &Config, path: &Path) -> Result<bool> {
+    if c.forward.is_empty() || c.backup.is_none() || sysctl("ip_forward") != "1" {
+        return Ok(false);
+    }
+    let Some(s) = state(path)? else {
+        return Ok(false);
+    };
+    if s.cfg != *c || s.rules.is_none() {
+        return Ok(false);
+    }
+    let Some(l) = link(&c.name)? else {
+        return Ok(false);
+    };
+    if !only_down(details(&l), &s.snapshot) {
+        return Ok(false);
+    }
+    check_routes(c)?;
+    Ok(addr(c)? && rules(c)? == s.rules)
+}
+
+pub fn delete_all(c: &Config) -> Result<()> {
+    let paths = c.paths();
+    // Check every path before the first removal, then recheck each at commit.
+    for commit in [false, true] {
+        for p in &paths {
+            delete_one(p, &crate::file(p, "json"), commit)?;
+        }
+    }
+    Ok(())
+}
+
+fn delete_one(c: &Config, path: &Path, commit: bool) -> Result<()> {
     let Some(s) = state(path)? else {
         ensure!(link(&c.name)?.is_none(), "unowned interface");
         return Ok(());
@@ -515,12 +554,31 @@ pub fn delete(c: &Config, path: &Path) -> Result<()> {
     if let Some(expected) = s.rules {
         if let Some(current) = rules(c)? {
             ensure!(current == expected, "firewall changed");
-            nft(&format!("delete table ip {}", table(c)))?;
+            if commit {
+                nft(&format!("delete table ip {}", table(c)))?;
+            }
         }
+    }
+    if !commit {
+        return Ok(());
     }
     if l.is_some() {
         ip(&["link", "del", &c.name])?;
     }
     fs::remove_file(path)?;
     Ok(())
+}
+
+#[test]
+fn accepts_only_admin_down() {
+    let saved = json!({"up":true,"mtu":1440,"ifindex":8,"alias":"owned"});
+    assert!(!only_down(saved.clone(), &saved));
+    let mut down = saved.clone();
+    down["up"] = json!(false);
+    assert!(only_down(down.clone(), &saved));
+    for field in ["mtu", "alias", "ifindex", "up"] {
+        let mut changed = down.clone();
+        changed[field] = Value::Null;
+        assert!(!only_down(changed, &saved));
+    }
 }

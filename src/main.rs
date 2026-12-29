@@ -226,15 +226,20 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             audit = cycle + Duration::from_secs(if h.netlink { 20 } else { 4 });
             let mut errors = vec![None];
             for b in c.alternates() {
-                let err = reconcile(&b, &file(&b, "json"))
-                    .err()
-                    .map(|e| format!("{}: {e}", b.name));
+                let applied = reconcile(&b, &file(&b, "json"));
+                if !first && matches!(&applied, Ok(true)) {
+                    h.last_recovery = now();
+                    h.recoveries += 1;
+                    event("recovered", &b.name);
+                }
+                let err = applied.err().map(|e| format!("{}: {e}", b.name));
                 if h.path_errors.get(errors.len()).and_then(Option::as_ref) != err.as_ref() {
                     event("backup_state", err.as_deref().unwrap_or(&b.name));
                 }
                 errors.push(err);
             }
             h.backup_error = errors.iter().flatten().next().cloned();
+            let was_down = h.path_errors.first().is_some_and(Option::is_some);
             h.path_errors = errors;
             match reconcile(&c, path) {
                 Ok(changed) => {
@@ -262,6 +267,10 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
                         }
                     }
                 }
+                Err(_) if primary_disabled(&c, path).unwrap_or(false) => {
+                    h.error = None;
+                    h.path_errors[0] = Some(format!("{} administratively down", c.name));
+                }
                 Err(e) => {
                     h.error = Some(e.to_string());
                     event("reconcile_error", &e.to_string());
@@ -272,6 +281,16 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
                         ));
                     strikes = strikes.saturating_add(1);
                 }
+            }
+            if was_down != h.path_errors[0].is_some() {
+                event(
+                    "primary_state",
+                    h.path_errors[0]
+                        .as_deref()
+                        .or(h.error.as_deref())
+                        .unwrap_or(&c.name),
+                );
+                next = cycle;
             }
             first = false;
             h.profile.audit_ms = cycle.elapsed().as_secs_f64() * 1000.;
@@ -378,7 +397,7 @@ fn execute() -> Result<()> {
         "history" => adaptive::read_history(&c)?,
         "profile" => {
             let h: Health = serde_json::from_slice(&fs::read(file(&c, "health"))?)?;
-            json!({"active":h.active,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"adaptive":h.adaptive,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
+            json!({"active":h.active,"path_errors":h.path_errors,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"adaptive":h.adaptive,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
         }
         "config validate" => json!({"valid":true,"tunnel":c.name,"mappings":c.mappings()?.len()}),
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),
@@ -406,10 +425,7 @@ fn execute() -> Result<()> {
                 "run" => return daemon(c, &cfg, &path),
                 "tunnel down" | "tunnel delete" => {
                     ensure!(confirm, "requires --confirm");
-                    delete(&c, &path)?;
-                    for b in c.alternates() {
-                        delete(&b, &file(&b, "json"))?;
-                    }
+                    delete_all(&c)?;
                     json!({"removed":true,"configuration_preserved":true})
                 }
                 _ => json!({"changed":reconcile_pair(&c,&path)?}),

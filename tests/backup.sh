@@ -46,6 +46,10 @@ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
 sleep 2
 A health
+if [[ $1 == backup-safety ]]; then
+ source tests/backup-safety.sh
+ exit 0
+fi
 if [[ $1 == backup-split ]]; then
  for i in {1..20}; do
    if A profile | grep -q '50,'; then break; fi

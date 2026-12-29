@@ -183,7 +183,11 @@ impl Engine {
             let samples = std::thread::scope(|s| {
                 paths
                     .iter()
-                    .map(|p| s.spawn(move || echo(p, port)))
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let blocked = h.path_errors.get(i).is_some_and(Option::is_some);
+                        s.spawn(move || if blocked { None } else { echo(p, port) })
+                    })
                     .collect::<Vec<_>>()
                     .into_iter()
                     .map(|j| j.join().ok().flatten())

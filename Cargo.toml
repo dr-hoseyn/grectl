@@ -1,6 +1,6 @@
 [package]
 name = "grectl"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2021"
 publish = false
 description = "Linux point-to-point GRE control plane"
