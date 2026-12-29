@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin=$PWD/target/release/grectl
+tmp=$(mktemp -d)
+a=ga$$ b=gb$$ u=gu$$
+cleanup(){
+  for n in "$u" "$a" "$b"; do
+    ip netns pids "$n" | xargs -r kill || true
+    ip netns del "$n" || true
+  done
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+for n in "$a" "$b" "$u"; do ip netns add "$n"; ip -n "$n" link set lo up; done
+ip link add wan netns "$a" type veth peer name wan netns "$b"
+ip link add lan netns "$a" type veth peer name lan netns "$u"
+for n in "$a" "$b"; do ip -n "$n" link set wan up; done
+for n in "$a" "$u"; do ip -n "$n" link set lan up; done
+ip -n "$a" addr add 192.0.2.1/32 dev wan
+ip -n "$b" addr add 198.51.100.2/32 dev wan
+ip -n "$a" route add 198.51.100.2 dev wan
+ip -n "$b" route add 192.0.2.1 dev wan
+ip -n "$a" addr add 203.0.113.1/24 dev lan
+ip -n "$u" addr add 203.0.113.2/24 dev lan
+ip -n "$u" route add default via 203.0.113.1
+ip netns exec "$a" sysctl -qw net.ipv4.ip_forward=1
+sed 's/^# routes/routes/' examples/iran.toml > "$tmp/a.toml"
+A(){ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" "$@"; }
+B(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c examples/foreign.toml "$@"; }
+trap 'ip -n "$a" -j -d link; ip -n "$a" -j addr; ip -n "$a" -j route; ip netns exec "$a" nft list ruleset; cat "$tmp"/left/*.json || true' ERR
+set -x
+B apply
+A apply
+A apply | grep false
+A diagnose
+ip netns exec "$a" ping -c 1 -W 2 10.77.0.2
+ip netns exec "$b" ping -c 1 -W 2 10.77.0.1
+ip netns exec "$b" python3 tests/echo.py server &
+sleep 1
+ip netns exec "$u" python3 tests/echo.py 8443
+ip -n "$a" route del 10.88.0.0/24
+A apply
+ip -n "$a" route show 10.88.0.0/24 | grep gre1
+ip -n "$a" link set gre1 mtu 1320
+if A apply; then exit 1; fi
+ip -n "$a" link show gre1 | grep 'mtu 1320'
+ip -n "$a" link set gre1 mtu 1476
+ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
+pid=$!
+sleep 2
+A health
+sed -i s/8443/8444/ "$tmp/a.toml"
+kill -HUP "$pid"
+sleep 2
+ip netns exec "$u" python3 tests/echo.py 8444
+ip -n "$a" link del gre1
+sleep 6
+A health
+A metrics
+before=$(ip -n "$a" -o link show gre1 | cut -d: -f1)
+ip -n "$b" link set gre1 down
+sleep 15
+if A health; then exit 1; fi
+test "$before" = "$(ip -n "$a" -o link show gre1 | cut -d: -f1)"
+ip -n "$b" link set gre1 up
+sleep 6
+A health
+kill -TERM "$pid"
+wait "$pid"
+A tunnel delete --confirm
+B tunnel delete --confirm
+if ip -n "$a" link show gre1; then exit 1; fi
+echo PASS

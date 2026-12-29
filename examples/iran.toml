@@ -1,0 +1,20 @@
+name = "gre1"
+local = "192.0.2.1"
+remote = "198.51.100.2"
+inner = "10.77.0.1"
+peer = "10.77.0.2"
+interval = 4
+failures = 3
+management_ports = [2222]
+# mtu = 1400
+# routes = ["10.88.0.0/24"]
+
+[[forward]]
+protocol = "tcp"
+ports = ["443"]
+targets = ["8443"]
+
+[[forward]]
+protocol = "both"
+ports = ["8080", "10000-10002"]
+targets = ["8080", "20000-20002"]

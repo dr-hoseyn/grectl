@@ -1,0 +1,7 @@
+name = "gre1"
+local = "198.51.100.2"
+remote = "192.0.2.1"
+inner = "10.77.0.2"
+peer = "10.77.0.1"
+interval = 4
+failures = 3
