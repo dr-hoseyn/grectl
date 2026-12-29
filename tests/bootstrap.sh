@@ -36,7 +36,18 @@ for side in foreign iran; do
  original=$(ip netns exec installtest sysctl -n net.ipv4.tcp_congestion_control)
  run_setup "${args[@]}"
  run_setup "${args[@]}"
+ systemctl stop "$unit"
+ python3 - <<'PY'
+import json,pathlib
+for f in pathlib.Path('/var/lib/grectl').glob('gre1*.json'):
+    s=json.loads(f.read_text())
+    for k in ('learned_at','rule_version'):
+        s.pop(k,None)
+    s['cfg'].pop('service_checks',None)
+    f.write_text(json.dumps(s))
+PY
  run_setup upgrade
+ grep -q '"rule_version": 1' /var/lib/grectl/gre1.json
  if ip netns exec installtest sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then
    test "$(ip netns exec installtest sysctl -n net.ipv4.tcp_congestion_control)" = bbr
    echo BBR_ACTIVE

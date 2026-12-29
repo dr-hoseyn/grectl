@@ -34,7 +34,7 @@ def request(i):
 with concurrent.futures.ThreadPoolExecutor(12) as pool:
     list(pool.map(request,range(1200)))
 PY
-ip netns exec "$b" nft list table ip test | grep -E 'counter packets [1-9]'
+ip netns exec "$b" nft list table ip test | grep -E 'counter packets [6-9][0-9]{2} '
 for i in {1..22}; do
  if A profile | grep -Eq '"udp_reply_packets": [1-9]'; then break; fi
  sleep 1

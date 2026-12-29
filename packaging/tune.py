@@ -229,11 +229,31 @@ def install_bbr():
     return False
 
 
+def conntrack_target(state, ram, base=Path("/proc/sys/net/netfilter")):
+    # Only grow the stock bucket-sized limit under pressure. Keep an owned
+    # increase until restore so a transient lull cannot disrupt live flows.
+    path = base / "nf_conntrack_max"
+    key = str(path)
+    if key in state:
+        return {key: state[key]["set"]}
+    try:
+        current = int(read(path))
+        used = int(read(base / "nf_conntrack_count"))
+        buckets = int(read(base / "nf_conntrack_buckets"))
+    except (OSError, ValueError):
+        return {}
+    if current <= 0 or current != buckets or used * 100 < current * 80:
+        return {}
+    # Budget 1 KiB per entry at 2% of effective RAM, one step of at most 25%.
+    target = min(current * 5 // 4, ram * 1024 // 50)
+    return {key: str(target)} if target > current else {}
+
+
 def apply(profile, bbr, state, refresh=False):
     cpus, capacity, ram = resources()
     cap = limits(profile, capacity, ram)
     print("profile", profile, "logical CPUs", len(cpus), "CPU budget", capacity, "RAM MiB", ram, "buffer target MiB", cap or "unchanged")
-    desired = {}
+    desired = conntrack_target(state, ram) if profile == "auto" else {}
     if refresh:
         if str(CC) in state:
             desired[str(CC)] = state[str(CC)]["set"]

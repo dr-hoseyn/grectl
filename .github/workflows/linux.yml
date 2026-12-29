@@ -42,9 +42,14 @@ jobs:
       - run: |
           sudo modprobe sch_netem || true
           sudo bash tests/netns.sh quality
-          sudo bash tests/netns.sh backup4
-          sudo bash tests/netns.sh backup
+          sudo bash tests/netns.sh backup4 > "$RUNNER_TEMP/ipv4.log" 2>&1 &
+          v4=$!
+          sudo bash tests/netns.sh backup > "$RUNNER_TEMP/ipv6.log" 2>&1 &
+          v6=$!
           sudo bash tests/netns.sh
+          wait "$v4" || { cat "$RUNNER_TEMP/ipv4.log"; exit 1; }
+          wait "$v6" || { cat "$RUNNER_TEMP/ipv6.log"; exit 1; }
+          grep BACKUP_PASS "$RUNNER_TEMP"/ipv{4,6}.log
           sudo bash tests/netns.sh compare
       - uses: actions/upload-artifact@v6
         with:

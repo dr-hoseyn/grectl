@@ -122,12 +122,20 @@ impl Sampler {
                 continue;
             }
             let port = m.dest + slot as u16;
-            let peer = if h.using_backup {
-                c.backup.as_ref().map_or(c.peer, |b| b.peer)
+            let secondary = c.secondary();
+            let selected = if h.using_backup {
+                secondary.as_ref().unwrap_or(c)
             } else {
-                c.peer
+                c
             };
-            let addr = SocketAddr::new(peer.into(), port);
+            if crate::network::check_peer(selected).is_err() {
+                svc.ok = None;
+                svc.port = None;
+                svc.connect_ms = None;
+                p.alerts.push("service_route_conflict".into());
+                return;
+            }
+            let addr = SocketAddr::new(selected.peer.into(), port);
             let start = Instant::now();
             let ok = TcpStream::connect_timeout(&addr, Duration::from_millis(650)).is_ok();
             svc.port = Some(port);

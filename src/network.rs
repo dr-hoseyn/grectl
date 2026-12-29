@@ -85,7 +85,7 @@ pub fn underlay(c: &Config) -> Result<(String, u32)> {
         .unwrap_or(mtu as u64);
     Ok((dev.to_owned(), mtu.min(path as u32)))
 }
-fn check_peer(c: &Config) -> Result<()> {
+pub fn check_peer(c: &Config) -> Result<()> {
     let peer = json(&["-j", "route", "get", &c.peer.to_string()])?;
     ensure!(
         peer.first().is_some_and(|v| v["dev"] == c.name),
@@ -439,6 +439,23 @@ pub fn switch(c: &Config, path: &Path, backup: bool) -> Result<()> {
     if s.using_backup == backup {
         return Ok(());
     }
+    let secondary = c.secondary();
+    let target = if backup {
+        secondary.as_ref().context("missing secondary")?
+    } else {
+        c
+    };
+    let owner = state(&path.with_file_name(format!("{}.json", target.name)))?
+        .context("missing switch target state")?;
+    ensure!(
+        owner.cfg == *target && addr(target)?,
+        "incorrect switch target"
+    );
+    verify_link(
+        &link(&target.name)?.context("missing switch target")?,
+        &owner,
+    )?;
+    check_peer(target)?;
     let undo = render_path(c, true, s.using_backup)?;
     nft(&render_path(c, true, backup)?)?;
     s.using_backup = backup;

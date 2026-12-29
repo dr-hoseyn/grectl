@@ -13,6 +13,22 @@ spec.loader.exec_module(t)
 
 
 class Tests(unittest.TestCase):
+    def test_conntrack(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            limit = base / "nf_conntrack_max"
+            self.assertEqual(t.conntrack_target({}, 8192, base), {})
+            limit.write_text("65536")
+            (base / "nf_conntrack_buckets").write_text("65536")
+            count = base / "nf_conntrack_count"
+            count.write_text("50000")
+            self.assertEqual(t.conntrack_target({}, 8192, base), {})
+            count.write_text("60000")
+            self.assertEqual(t.conntrack_target({}, 1024, base), {})
+            self.assertEqual(t.conntrack_target({}, 8192, base), {str(limit):"81920"})
+            limit.write_text("66000")
+            self.assertEqual(t.conntrack_target({}, 8192, base), {})
+
     def test_auto(self):
         self.assertEqual(t.limits("auto",8,8192),32)
         self.assertEqual(t.limits("auto",8,4096),16)
