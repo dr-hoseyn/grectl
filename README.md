@@ -1,5 +1,41 @@
 # grectl
 
+[راهنمای فارسی نصب خودکار و آدرس بکاپ](SETUP-FA.md)
+
+## One command per server
+
+For a fresh Debian or Ubuntu x86_64 system with systemd and curl, run the foreign command on the service host first. Run the Iran command on ingress. Review [setup.sh](setup.sh) before granting root access. The installer uses apt, checks the release binary against its SHA-256 file, writes the gre1 configuration, applies networking and enables the unit. It enables host-wide IPv4 forwarding on ingress if disabled. Check forwarding policy first. Existing different configurations are preserved.
+
+```bash
+# Service host
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- foreign
+
+# Ingress host
+curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.0/setup.sh | sudo bash -s -- iran
+```
+
+Enter the **other** server's primary IPv4 and optional backup IPv4 or IPv6 on each host. On ingress enter a list like `tcp:443:8443,both:8000-8100`. Use `--ssh-port N` to reserve a custom management port. Explicit arguments skip prompts. Preview an ingress configuration without installing anything with the following command.
+
+```bash
+bash setup.sh iran --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8::1 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100 --print
+```
+
+## Backup path
+
+The optional secondary tunnel uses GRE over IPv4 or ip6gre over IPv6, with IPv4 inside both. Each end needs an address in the selected family. The service stays on 10.77.0.2. It sees 10.77.1.1 on backup. This is path redundancy between the same two hosts. It does not duplicate the service on another machine or move static routes. Configure both sides together. Example on ingress, reversing local/remote and inner/peer on the other host:
+
+```toml
+[backup]
+local = "2001:db8::1"
+remote = "2001:db8::2"
+inner = "10.77.1.1"
+peer = "10.77.1.2"
+```
+
+In run mode the ingress switches new forwarded connections after three consecutive primary misses and a successful backup probe. It returns after three consecutive primary successes, or immediately if backup is unavailable and primary responds. Existing connections may need to reconnect. Use `grectl health` on ingress to check using_backup and both RTTs. Allow GRE on both paths and ICMP between both inner pairs. Adding or removing backup settings requires removing the old instance with its original config first. Reserve the secondary device name ending in _b.
+
+## Architecture
+
 [![Linux](https://github.com/dr-hoseyn/grectl/actions/workflows/linux.yml/badge.svg)](https://github.com/dr-hoseyn/grectl/actions/workflows/linux.yml)
 
 Rust control plane for point-to-point Linux GRE over IPv4. The kernel handles GRE and connection tracking. The ingress host forwards only selected TCP and UDP ports to the service on the other end.
@@ -13,7 +49,7 @@ client -> ingress public IPv4:443 -> DNAT and SNAT -> GRE -> service 10.77.0.2:8
 client <- ingress public IPv4:443 <- reverse translation <- GRE <- reply
 ```
 
-The service sees 10.77.0.1. Account for this when configuring logs, allowlists and per-client rate limits. Linux IP forwarding is required on ingress. Existing firewall policy still applies. The manager does not enable forwarding or change global sysctls.
+On the primary path the service sees 10.77.0.1. Account for this when configuring logs, allowlists and per-client rate limits. Linux IP forwarding is required on ingress. Existing firewall policy still applies. The daemon does not modify global sysctls. The one-command installer can enable forwarding.
 
 ## Build and test
 
