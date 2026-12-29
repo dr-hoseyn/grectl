@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: |
@@ -23,7 +23,12 @@ jobs:
           sudo apt-get install -y nftables iproute2 iputils-ping iperf3
           sudo modprobe ip_gre || true
           sudo bash tests/netns.sh
-      - uses: actions/upload-artifact@v4
+          sudo bash tests/netns.sh compare
+      - uses: actions/upload-artifact@v6
+        with:
+          name: namespace-samples
+          path: bench-results/
+      - uses: actions/upload-artifact@v6
         with:
           name: grectl-linux-x86_64
           path: target/release/grectl

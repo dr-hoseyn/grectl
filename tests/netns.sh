@@ -29,11 +29,21 @@ sed 's/^# routes/routes/' examples/iran.toml > "$tmp/a.toml"
 A(){ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" "$@"; }
 B(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c examples/foreign.toml "$@"; }
 trap 'ip -n "$a" -j -d link; ip -n "$a" -j addr; ip -n "$a" -j route; ip netns exec "$a" nft list ruleset; cat "$tmp"/left/*.json || true' ERR
+if [[ ${1:-} == compare ]]; then
+  source tests/compare.sh
+  exit 0
+fi
 set -x
 B apply
 A plan | python3 -c 'import sys,json; print(json.load(sys.stdin)["nft_batch_for_new_table"])' | ip netns exec "$a" nft -c -f -
 A apply
 A apply | grep false
+ip -n "$a" link set wan mtu 1450
+A apply
+ip -n "$a" link show gre1 | grep 'mtu 1426'
+ip -n "$a" link set wan mtu 1500
+A apply
+ip -n "$a" link show gre1 | grep 'mtu 1476'
 A diagnose
 ip netns exec "$a" ping -c 1 -W 2 10.77.0.2
 ip netns exec "$b" ping -c 1 -W 2 10.77.0.1
@@ -69,6 +79,9 @@ sleep 6
 A health
 kill -TERM "$pid"
 wait "$pid"
+ip netns exec "$a" nft add chain ip grectl_gre1 operator
+if A apply; then exit 1; fi
+ip netns exec "$a" nft delete chain ip grectl_gre1 operator
 A tunnel delete --confirm
 B tunnel delete --confirm
 if ip -n "$a" link show gre1; then exit 1; fi
