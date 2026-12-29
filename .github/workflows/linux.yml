@@ -24,6 +24,7 @@ jobs:
           bash packaging/build-deb.sh
           bash tests/setup.sh
           python3 tests/tuning.py
+          python3 tests/admin.py
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y nftables iproute2 iputils-ping iperf3

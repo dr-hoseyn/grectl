@@ -37,6 +37,10 @@ for side in foreign iran; do
  run_setup "${args[@]}"
  run_setup "${args[@]}"
  systemctl stop "$unit"
+ # Simulate the volatile state loss of a reboot.
+ ip -n installtest link del gre1
+ ip -n installtest link del gre1_b
+ ip netns exec installtest nft delete table ip grectl_gre1
  python3 - <<'PY'
 import json,pathlib
 for f in pathlib.Path('/var/lib/grectl').glob('gre1*.json'):
@@ -44,10 +48,12 @@ for f in pathlib.Path('/var/lib/grectl').glob('gre1*.json'):
     for k in ('learned_at','rule_version'):
         s.pop(k,None)
     s['cfg'].pop('service_checks',None)
+    s['cfg'].pop('backups',None)
+    s.pop('active',None)
     f.write_text(json.dumps(s))
 PY
  run_setup upgrade
- printf '0\\n' | ip netns exec installtest grectl menu
+ printf '0\n' | ip netns exec installtest grectl menu
  ip netns exec installtest grectl doctor
  if ip -n installtest -o link |grep -q grepf; then exit 1;fi
  grep -q '"rule_version": 2' /var/lib/grectl/gre1.json

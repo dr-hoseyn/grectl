@@ -55,7 +55,14 @@ if [[ $1 == backup4 ]]; then
  ip netns exec "$a" tc qdisc del dev gre1 root
  sleep 3
 else
- ip -n "$b" link set gre1 down
+ ip netns exec "$b" nft -f - <<'EOF'
+table ip oneway {
+ chain reject_return {
+  type filter hook output priority 0; policy accept;
+  oifname "gre1" drop
+ }
+}
+EOF
 fi
 sleep 7
 A health | grep '"using_backup": true'
@@ -72,6 +79,7 @@ if [[ $1 == backup4 ]]; then
  ip netns exec "$u" python3 tests/echo.py 8443 10.77.2.1
  ip -n "$b" link set gre1_b up
 fi
+if [[ $1 == backup ]]; then ip netns exec "$b" nft delete table ip oneway; fi
 ip -n "$b" link set gre1 up
 # Quality-based failback waits through the cooldown and rolling history.
 for i in {1..55}; do

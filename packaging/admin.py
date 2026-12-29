@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """Packaged gre1 management. Never evaluate user text as shell commands."""
-import json, os, sys, tempfile, subprocess, time, hashlib, urllib.request, re
+import json, os, sys, tempfile, subprocess, time, hashlib, urllib.request, re, fcntl
 try:
     import tomllib
 except ImportError:
@@ -75,15 +75,22 @@ def doctor():
     call("grectl","profile",check=False)
     call("journalctl","-u",unit,"-n","15","--no-pager",check=False)
 
-def change(new):
-    old=cfg.read_bytes()
+def change(new,expected=None):
+    with open("/run/grectl-install.lock","a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        old=cfg.read_bytes()
+        if expected is not None and expected!=old:
+            raise ValueError("Configuration changed during edit")
+        apply_candidate(old,new)
+
+def apply_candidate(old,new):
     if old==new:return
     with tempfile.TemporaryDirectory(dir=root) as d:
         candidate=Path(d)/"candidate"
         candidate.write_bytes(new)
         call("grectl","-c",str(candidate),"config","validate")
         if not (root/"gre1.setup").exists():raise ValueError("Requires packaged setup")
-        if not good() and new!=saved.read_bytes():raise ValueError("Current tunnel must be healthy before edits")
+        if not good() and (not saved.exists() or new!=saved.read_bytes()):raise ValueError("Current tunnel must be healthy before edits")
         if good():atomic(saved,old)
         before=tomllib.loads(old.decode())
         after=tomllib.loads(new.decode())
@@ -91,6 +98,7 @@ def change(new):
         if topology:
             print("Both hosts must be configured. This recreates managed links.")
             if input("Type APPLY to continue: ")!="APPLY":return
+        if cfg.read_bytes()!=old:raise ValueError("Preserving concurrent changes")
         try:
             if topology:
                 call("systemctl","stop",unit)
@@ -101,7 +109,9 @@ def change(new):
             start=int(time.time())
             for _ in range(25):
                 time.sleep(1)
-                if good() and health()["checked"]>start and matches(after) and health()["service"]["ok"] is not False and not health().get("backup_error"):
+                h=health()
+                service_required=after.get("service_checks",True) and any(x["protocol"] in ("tcp","both") for x in after.get("forward",[]))
+                if good() and h["checked"]>start and matches(after) and (not service_required or (h["service"]["checked"]>=start and h["service"]["ok"] is True)) and not h.get("backup_error"):
                     print("Applied")
                     return
             raise ValueError("Candidate failed health check")
@@ -111,6 +121,8 @@ def change(new):
                     call("systemctl","stop",unit)
                     call("grectl","tunnel","delete","--confirm",check=False)
                 atomic(cfg,old)
+            if cfg.read_bytes()!=old:
+                raise ValueError("External configuration preserved, check service")
             call("systemctl","restart",unit)
             print("Previous configuration restored. Check grectl health.")
             raise
@@ -128,7 +140,8 @@ def good():
     return h["state"]=="healthy" and time.time()-h["checked"]<70 and not h.get("error")
 
 def manage(choice):
-    s=tomllib.loads(cfg.read_text())
+    original=cfg.read_bytes()
+    s=tomllib.loads(original.decode())
     for k in ("forward","backups","backup"):s.setdefault(k,None if k=="backup" else [])
     print(cfg.read_text())
     if choice=="2":
@@ -163,7 +176,7 @@ def manage(choice):
         for k in ("backup","backups"):s[k]=b[k]
     new=get_json_config(s)
     print(new.decode())
-    if input("Type YES to apply: ")=="YES":change(new)
+    if input("Type YES to apply: ")=="YES":change(new,original)
 
 def get_json_config(s):
     def lines(obj):

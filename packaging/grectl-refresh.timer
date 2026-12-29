@@ -1,9 +1,9 @@
 [Unit]
-Description=Recheck grectl resource budget every five minutes
+Description=Recheck grectl resource budget every minute
 
 [Timer]
-OnActiveSec=5min
-OnUnitActiveSec=5min
+OnActiveSec=60s
+OnUnitActiveSec=60s
 
 [Install]
 WantedBy=timers.target

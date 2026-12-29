@@ -163,7 +163,7 @@ cleanup(){
  if ((rc!=0 && added_conf)); then
    systemctl disable --now "$unit" || true
    /usr/bin/grectl -c "$config" tunnel delete --confirm || echo "Check managed objects in /var/lib/grectl" >&2
-   if [[ ! -e /var/lib/grectl/gre1.json && ! -e /var/lib/grectl/gre1_b.json ]]; then
+   if ! compgen -G '/var/lib/grectl/gre1*.json' > /dev/null; then
      rm -f "$config"
    fi
  fi
