@@ -55,6 +55,45 @@ test "$(grectl --version)" = 0.7.1
 grectl health
 cmp /etc/grectl/gre1.toml /var/lib/grectl/upgrade/gre1.toml
 echo UPGRADE_PASS
+# Exercise the packaged automatic path, including the health gates, config
+# validator and cached second run, without waiting for a minute boundary.
+mkdir "$tmp/ingress"
+cat > "$tmp/ingress/gre1.toml" <<'EOF'
+name = "gre1"
+local = "192.0.2.2"
+remote = "192.0.2.1"
+inner = "10.77.0.1"
+peer = "10.77.0.2"
+[[forward]]
+protocol = "tcp"
+ports = ["8443"]
+EOF
+# The peer is a kernel GRE device without a daemon. Supply a recent ready
+# report on the client and exercise the real daemon report on the service.
+ip netns exec upgradetest timeout 40 /usr/bin/grectl-calibrate &
+listener=$!
+ip netns exec upgradepeer timeout 40 python3 -I - "$tmp/ingress" <<'PY'
+from pathlib import Path
+import json, runpy, sys, time
+root = Path(sys.argv[1])
+config = root / "gre1.toml"
+main = runpy.run_path("/usr/bin/grectl-calibrate")["main"]
+def run():
+    report = dict(state="healthy", checked=int(time.time()))
+    (root/"gre1.health").write_text(json.dumps(report))
+    main(config,root)
+run()
+cache = root/"gre1.capacity"
+sample = json.loads(cache.read_text())["paths"][0]
+assert min(sample["direct"]+sample["gre"]) > 0
+(root/"gre1.attempt").unlink()
+stamp = cache.stat().st_mtime_ns
+run()
+assert not (root/"gre1.attempt").exists()
+assert stamp == cache.stat().st_mtime_ns
+PY
+wait "$listener"
+echo AUTO_CALIBRATION_PASS
 ip netns exec upgradetest grectl-setup remove
 apt-get purge -y grectl
 rm -f "$drop/network.conf"
