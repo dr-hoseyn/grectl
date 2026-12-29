@@ -1,0 +1,9 @@
+[Unit]
+Description=Adapt grectl TCP limits to available host resources
+ConditionPathExists=/var/lib/grectl/performance.profile
+After=grectl-performance.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/grectl-tune refresh
+UMask=0077

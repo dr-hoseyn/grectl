@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+if [ "$1" = remove ]; then
+ for marker in /var/lib/grectl/gre1.setup /var/lib/grectl/*.json /var/lib/grectl/performance.profile; do
+   if [ -f "$marker" ]; then
+     echo "Managed grectl state exists. Run sudo grectl-setup remove for packaged gre1, or remove custom tunnels and restore tuning first." >&2
+     exit 1
+   fi
+ done
+fi
+exit 0

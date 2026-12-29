@@ -21,6 +21,7 @@ jobs:
           cargo build --locked --release --target x86_64-unknown-linux-musl
           mkdir -p target/release
           cp target/x86_64-unknown-linux-musl/release/grectl target/release/grectl
+          bash packaging/build-deb.sh
           bash tests/setup.sh
           python3 tests/tuning.py
       - run: |
@@ -33,6 +34,12 @@ jobs:
           sudo sh packaging/uninstall.sh
           sudo modprobe ip6_gre || true
           sudo env GITHUB_ACTIONS=true bash tests/bootstrap.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: grectl-debian-amd64
+          path: target/*.deb*
+          if-no-files-found: error
+      - run: |
           sudo bash tests/netns.sh backup4
           sudo bash tests/netns.sh backup
           sudo bash tests/netns.sh

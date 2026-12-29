@@ -3,7 +3,6 @@ set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 bash -n setup.sh
-sed -n "/^cat > .*<<'UNIT'/,/^UNIT$/p" setup.sh | sed '1d;$d' | diff -u packaging/grectl@.service -
 test_case(){
  bash setup.sh "$@" --print > "$tmp/config"
  target/release/grectl -c "$tmp/config" config validate

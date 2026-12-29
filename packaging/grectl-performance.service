@@ -1,0 +1,14 @@
+[Unit]
+Description=grectl host TCP defaults and receive steering
+After=systemd-sysctl.service grectl@gre1.service
+PartOf=grectl@gre1.service
+ConditionPathExists=/var/lib/grectl/performance.profile
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/grectl-tune boot
+RemainAfterExit=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Single-host bootstrap. Pass "iran" or "foreign". Missing settings use /dev/tty.
+# Local package configuration. Pass "iran" or "foreign". Missing settings use /dev/tty.
 set -Eeuo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 role=${1:-}
 case "$role" in
- iran|foreign|tune) shift;;
- *) echo 'Usage: setup.sh iran|foreign|tune [--profile auto|balanced|throughput] [--no-bbr] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
+ iran|foreign|tune|remove) shift;;
+ *) echo 'Usage: grectl-setup iran|foreign|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
 esac
-profile=auto bbr=on
+profile=auto bbr=on restore_forwarding=0
 peer= local_ip= backup= backup_local= ports= ssh_port= print=0
 while (($#)); do
  case "$1" in
+ --restore-forwarding) restore_forwarding=1; shift; continue;;
  --profile) profile=$2;;
  --no-bbr) bbr=off; shift; continue;;
  --print) print=1; shift; continue;;
@@ -31,67 +32,43 @@ if [[ $role == tune && $print == 1 ]]; then die 'Use grectl-tune status to see a
 if (( ! print )); then
  [[ $EUID == 0 && -d /run/systemd/system ]] || die 'Run with sudo on a systemd server'
  [[ $(uname -m) == x86_64 ]] || die 'Prebuilt package requires Linux x86_64'
- command -v apt-get >/dev/null || die 'Debian or Ubuntu required'
+ for f in /usr/local/bin/grectl /usr/local/bin/grectl-tune /etc/systemd/system/grectl@.service /etc/systemd/system/grectl-performance.service /etc/systemd/system/grectl-refresh.timer /etc/systemd/system/grectl-refresh.service; do
+  [[ ! -e $f ]] || die "Legacy or customized installation at $f. See migration guide."
+ done
  export DEBIAN_FRONTEND=noninteractive
- apt-get update -qq </dev/null
- apt-get install -y --no-install-recommends ca-certificates curl iproute2 nftables iputils-ping kmod python3 procps util-linux </dev/null
  exec 9>/run/grectl-install.lock
  flock -n 9 || die 'Another setup is running'
 fi
 ask(){ printf '%s' "$1" >/dev/tty; IFS= read -r "$2" </dev/tty; }
-base=https://github.com/dr-hoseyn/grectl/releases/download/v0.2.1
-fetch(){ curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$base/$1" -o "$tmp/$1"; }
+config=/etc/grectl/gre1.toml
+sysfile=/etc/sysctl.d/91-grectl-gre1.conf
+unit=grectl@gre1.service
+record=/var/lib/grectl/gre1.setup
+if [[ $role == remove ]]; then
+ (( ! print )) || die 'remove cannot be combined with --print'
+ [[ -f $record ]] || die "No packaged gre1 setup to remove"
+ echo "Stopping gre1 and restoring tracked tuning. Modified files are preserved."
+ systemctl disable --now "$unit"
+ /usr/bin/grectl -c "$config" tunnel delete --confirm
+ systemctl disable --now grectl-refresh.timer grectl-performance.service
+ systemctl stop grectl-refresh.service
+ /usr/bin/grectl-tune restore
+ if [[ -f $record.forward ]]; then
+  if (( restore_forwarding )); then
+   cmp -s "$record.forward" "$sysfile" || die "Forwarding configuration changed. Review $sysfile"
+   sysctl -qw net.ipv4.ip_forward=0
+   rm -f "$sysfile" "$record.forward"
+  else
+   echo "Host-wide forwarding preserved. Review $sysfile before disabling it."
+  fi
+ fi
+ if cmp -s "$record" "$config"; then rm -f "$config"; else echo "Preserved modified $config"; fi
+ rm -f "$record" /var/lib/grectl/gre1.health
+ exit 0
+fi
 setup_performance(){
- local helper=/usr/local/bin/grectl-tune svc=/etc/systemd/system/grectl-performance.service
- fetch tune.py
- (cd "$tmp" && echo '1cc660710eacd74c49ac7dda34f4ae55914de186f9e440a1dba17bec65777b47  tune.py' | sha256sum --strict -c -)
- cat > "$tmp/performance.service" <<'PERF'
-[Unit]
-Description=grectl host TCP defaults and receive steering
-After=systemd-sysctl.service grectl@gre1.service
-PartOf=grectl@gre1.service
-ConditionPathExists=/var/lib/grectl/performance.profile
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/grectl-tune boot
-RemainAfterExit=yes
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-PERF
- local refresh=/etc/systemd/system/grectl-refresh.service timer=/etc/systemd/system/grectl-refresh.timer
- cat > "$tmp/refresh" <<'REFRESH'
-[Unit]
-Description=Adapt grectl TCP limits to available host resources
-ConditionPathExists=/var/lib/grectl/performance.profile
-After=grectl-performance.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/grectl-tune refresh
-UMask=0077
-REFRESH
- cat > "$tmp/timer" <<'TIMER'
-[Unit]
-Description=Recheck grectl resource budget every five minutes
-
-[Timer]
-OnActiveSec=5min
-OnUnitActiveSec=5min
-
-[Install]
-WantedBy=timers.target
-TIMER
- if [[ -e $refresh ]] && ! cmp -s "$tmp/refresh" "$refresh"; then die "Preserving existing $refresh"; fi
- if [[ -e $timer ]] && ! cmp -s "$tmp/timer" "$timer"; then die "Preserving existing $timer"; fi
- if [[ -e $helper ]] && ! cmp -s "$tmp/tune.py" "$helper"; then die "Preserving existing $helper"; fi
- if [[ -e $svc ]] && ! cmp -s "$tmp/performance.service" "$svc"; then die "Preserving existing $svc"; fi
- install -m 0755 "$tmp/tune.py" "$helper"
- install -m 0644 "$tmp/performance.service" "$svc"
- install -m 0644 "$tmp/refresh" "$refresh"
- install -m 0644 "$tmp/timer" "$timer"
+ local helper=/usr/bin/grectl-tune
+ echo "System-wide TCP settings: profile=$profile BBR=$bbr. A matching module package may be installed."
  systemctl daemon-reload
  systemctl enable grectl-performance.service
  if [[ $bbr == on ]]; then "$helper" install-bbr </dev/null; fi
@@ -100,9 +77,7 @@ TIMER
  "$helper" status
 }
 if [[ $role == tune ]]; then
- [[ -x /usr/local/bin/grectl && -f /etc/grectl/gre1.toml ]] || die 'Install grectl first'
- tmp=$(mktemp -d)
- trap 'rm -rf -- "$tmp"' EXIT
+ [[ -x /usr/bin/grectl && -f /etc/grectl/gre1.toml && -f $record ]] || die 'Install grectl first'
  setup_performance
  exit 0
 fi
@@ -164,9 +139,6 @@ PY
 }
 if ((print)); then render; exit 0; fi
 tmp=$(mktemp -d)
-config=/etc/grectl/gre1.toml
-sysfile=/etc/sysctl.d/91-grectl-gre1.conf
-unit=grectl@gre1.service
 added_forward=0
 added_conf=0
 cleanup(){
@@ -174,7 +146,7 @@ cleanup(){
  trap - EXIT
  if ((rc!=0 && added_conf)); then
    systemctl disable --now "$unit" || true
-   /usr/local/bin/grectl -c "$config" tunnel delete --confirm || echo "Check managed objects in /var/lib/grectl" >&2
+   /usr/bin/grectl -c "$config" tunnel delete --confirm || echo "Check managed objects in /var/lib/grectl" >&2
    if [[ ! -e /var/lib/grectl/gre1.json && ! -e /var/lib/grectl/gre1_b.json ]]; then
      rm -f "$config"
    fi
@@ -203,17 +175,18 @@ for rule in rules:
 PY
 fi
 if [[ -e $config ]]; then
+ [[ -f $record ]] || die "Existing unmanaged gre1 configuration"
  cmp -s "$config" "$tmp/config" || die "Existing $config differs. Preserving it. See README for migration."
 fi
-fetch grectl-linux-x86_64
-fetch grectl-linux-x86_64.sha256
-(cd "$tmp" && sha256sum --strict -c grectl-linux-x86_64.sha256)
-chmod 700 "$tmp/grectl-linux-x86_64"
-"$tmp/grectl-linux-x86_64" -c "$tmp/config" config validate
+/usr/bin/grectl -c "$tmp/config" config validate
+echo "Planned gre1 configuration for $role (TCP profile=$profile BBR=$bbr)"
+cat "$tmp/config"
+echo "Apply GRE networking, enable grectl@gre1 and periodic resource checks."
+if [[ $role == iran ]]; then echo "Enable IPv4 forwarding if necessary and install the listed NAT rules."; fi
 if [[ -e $config ]] && systemctl is-active --quiet "$unit"; then
  echo "Identical configuration already running"
  setup_performance
- /usr/local/bin/grectl status
+ /usr/bin/grectl status
  exit 0
 fi
 if [[ ! -e $config ]]; then
@@ -225,44 +198,6 @@ fi
 modprobe ip_gre || true
 if [[ $backup == *:* ]]; then modprobe ip6_gre || true; fi
 install -d -m 0700 /etc/grectl /var/lib/grectl
-install -d -m 0755 /usr/local/bin
-if [[ -f /usr/local/bin/grectl ]] && ! cmp -s "$tmp/grectl-linux-x86_64" /usr/local/bin/grectl; then
- die 'Another grectl binary exists. Follow the upgrade instructions.'
-fi
-cat > "$tmp/unit" <<'UNIT'
-[Unit]
-Description=GRE tunnel manager for %i
-Wants=network-online.target
-After=network-online.target nftables.service
-ConditionPathExists=/etc/grectl/%i.toml
-
-[Service]
-Type=simple
-ExecStartPre=/usr/local/bin/grectl -c /etc/grectl/%i.toml config validate
-ExecStart=/usr/local/bin/grectl -c /etc/grectl/%i.toml run
-ExecReload=/bin/kill -HUP $MAINPID
-Restart=on-failure
-RestartSec=10
-StateDirectory=grectl
-StateDirectoryMode=0700
-UMask=0077
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-ProtectKernelTunables=yes
-ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-LockPersonality=yes
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-unitfile=/etc/systemd/system/grectl@.service
-if [[ -f $unitfile ]] && ! cmp -s "$tmp/unit" "$unitfile"; then die 'Existing customized unit preserved'; fi
-if [[ ! -e /usr/local/bin/grectl ]]; then install -m 0755 "$tmp/grectl-linux-x86_64" /usr/local/bin/grectl; fi
-install -m 0644 "$tmp/unit" "$unitfile"
 systemctl daemon-reload
 if [[ $role == iran && $(sysctl -n net.ipv4.ip_forward) == 0 ]]; then
  [[ ! -e $sysfile ]] || die "Review $sysfile before enabling forwarding"
@@ -274,11 +209,13 @@ if [[ ! -e $config ]]; then
  install -m 0600 "$tmp/config" "$config"
  added_conf=1
 fi
-/usr/local/bin/grectl -c "$config" apply
+/usr/bin/grectl -c "$config" apply
 systemctl enable --now "$unit"
 sleep 2
 systemctl is-active --quiet "$unit"
-/usr/local/bin/grectl status
+/usr/bin/grectl status
+if ((added_conf)); then install -m 0600 "$config" "$record"; fi
+if ((added_forward)); then install -m 0600 "$sysfile" "$record.forward"; fi
 added_conf=0
 added_forward=0
 setup_performance
