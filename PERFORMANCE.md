@@ -1,9 +1,9 @@
 # Host performance settings
 
-The v0.2.1 installer adds a separate host helper to the v0.2.0 Rust daemon. Use the same command on each existing gre1 server. It installs the helper without reconfiguring the tunnels or restarting the application.
+The Debian package includes a separate host helper. Run the following on each configured package host to reapply the automatic profile.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- tune
+sudo grectl-setup tune
 sudo grectl-tune status
 ```
 

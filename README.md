@@ -1,29 +1,22 @@
 # grectl
 
-[ط·آ±ط·آ§ط¸â€،ط¸â€ ط¸â€¦ط·آ§ط؛إ’ ط¸ظ¾ط·آ§ط·آ±ط·آ³ط؛إ’ ط¸â€ ط·آµط·آ¨ ط·آ®ط¸ث†ط·آ¯ط¹آ©ط·آ§ط·آ± ط¸ث† ط·آ¢ط·آ¯ط·آ±ط·آ³ ط·آ¨ط¹آ©ط·آ§ط¸آ¾](SETUP-FA.md)
-
-## BBR and multicore settings
-
-The installer defaults to host-wide BBR for new local TCP sockets and attempts to install a missing module for the running kernel. Use `--no-bbr` to opt out. The auto profile adjusts TCP buffer ceilings to available CPU and memory budgets every five minutes. Single-queue GRE receive steering is opt-in. [Profile settings and rollback](PERFORMANCE.md).
-
-To add these settings to an existing gre1 setup on each server:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- tune
-sudo grectl-tune status
-```
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.3.0)
 
 ## One command per server
 
-For a fresh Debian or Ubuntu x86_64 system with systemd and curl, run the foreign command on the service host first. Run the Iran command on ingress. Review [setup.sh](setup.sh) before granting root access. The installer uses apt, checks the release binary against its SHA-256 file, writes the gre1 configuration, applies networking and enables the unit. It enables host-wide IPv4 forwarding on ingress if disabled. Check forwarding policy first. Existing different configurations are preserved.
+Use a fresh Ubuntu or Debian amd64 host with systemd, Python 3.9 or later available through APT, curl and sudo. Run the service host command first. Each line downloads a versioned package, checks a pinned SHA-256, displays the package metadata, installs dependencies with APT and launches the local wizard. No network setup runs during the installation of the package itself.
+
+Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 forwarding if necessary and applies selective NAT. Both roles default to BBR and resource-aware TCP limits. The helper can install a matching kernel module package. Use `--no-bbr` to opt out. [Performance and rollback](PERFORMANCE.md).
 
 ```bash
 # Service host
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- foreign
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.3.0/grectl_0.3.0_amd64.deb -o grectl.deb; echo 'b35e8478b7f9f37c3b85c9ba209c24f207496dd7d74c0f776a914e84e5900b3e  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-curl -fsSL https://raw.githubusercontent.com/dr-hoseyn/grectl/v0.2.1/setup.sh | sudo bash -s -- iran
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.3.0/grectl_0.3.0_amd64.deb -o grectl.deb; echo 'b35e8478b7f9f37c3b85c9ba209c24f207496dd7d74c0f776a914e84e5900b3e  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
+
+To preview without applying network changes, add `--print` immediately before the final closing parenthesis. This still installs the package. Run `sudo grectl-setup foreign` or `sudo grectl-setup iran` locally to apply. Use `sudo grectl-setup tune` to revisit performance settings later.
 
 Enter the **other** server's primary IPv4 and optional backup IPv4 or IPv6 on each host. On ingress enter a list like `tcp:443:8443,both:8000-8100`. Use `--ssh-port N` to reserve a custom management port. Explicit arguments skip prompts. Preview an ingress configuration without installing anything with the following command.
 
@@ -74,7 +67,7 @@ sudo bash tests/netns.sh
 
 The integration test requires network administration privileges, creates three temporary namespaces and exercises the client, ingress and service. It never uses the public Internet for test packets. See [testing and benchmarking](TESTING.md).
 
-## Configure
+## Alternative manual installation from source
 
 1. Ensure both endpoints have local IPv4 addresses, routes to each other and bidirectional IP protocol 47. Allow GRE only from the expected peer at the perimeter. Permit ICMP echo between inner addresses for monitoring and permit necessary path MTU feedback. Review ingress forwarding policy and host filtering. Keep an independent console available.
 2. Build and run `sudo sh packaging/install.sh` on each machine. It installs the binary and unit without starting them. Back up any existing installation first.
@@ -122,7 +115,7 @@ Use `-c FILE` for another tunnel. Each instance needs distinct addresses, interf
 
 Default output is formatted JSON. `--json` emits compact JSON and for metrics returns the health report. Errors go to stderr with exit 1. Reload changes ports, management exclusions, probe settings and MTU. Existing tracked flows may continue on previous translations. Run `sudo grectl config backup` before editing. It creates a sibling `.toml.bak` without overwriting an earlier backup. For endpoint, static route or GRE header changes, stop and remove with the **original** TOML, then apply the new configuration.
 
-Stopping the daemon leaves networking intact. To remove an instance:
+Stopping the daemon leaves networking intact. For a packaged gre1 deployment, use `sudo grectl-setup remove && sudo apt-get purge -y grectl`. Modified configuration and host forwarding are preserved. Add `--restore-forwarding` to the remove command only if no other service needs forwarding and this installation enabled it. Dependencies stay installed. For a legacy installation, back up your configuration and remove the old installation before switching to the package. The following commands apply only to source installations:
 
 ```sh
 sudo systemctl disable --now grectl@gre1
