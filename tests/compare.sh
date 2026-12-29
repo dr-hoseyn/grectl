@@ -49,6 +49,10 @@ ip netns exec "$b" iperf3 -s > "$tmp/tuned-iperf.log" &
 sleep 1
 bench bbr
 for side in "$a" "$b"; do
+ ip netns exec "$side" python3 "$tmp/$side/tune.py" auto on
+done
+bench auto
+for side in "$a" "$b"; do
  ip netns exec "$side" python3 "$tmp/$side/tune.py" throughput on
 done
 bench tuned

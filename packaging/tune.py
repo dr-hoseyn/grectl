@@ -23,6 +23,8 @@ def read(path):
 
 
 def save(path, data):
+    if path.exists() and json.loads(path.read_text()) == data:
+        return
     tmp = path.with_suffix(".new")
     tmp.write_text(json.dumps(data) + "\n")
     tmp.replace(path)
@@ -41,11 +43,60 @@ def normalized(path, value):
     return " ".join(value.split())
 
 
-def limits(profile, cpus, ram_mb):
-    fast = profile == "throughput" or (profile == "auto" and len(cpus) >= 8)
-    if not fast:
+def budget(cpus, ram, membership, base=Path("/sys/fs/cgroup")):
+    # Parent limits can be stricter than the immediate service slice.
+    capacity = float(len(cpus))
+    for entry in membership.splitlines():
+        _, names, relative = entry.split(":", 2)
+        controllers = names.split(",")
+        if not names:
+            root = base
+        elif "cpu" in controllers or "memory" in controllers:
+            root = base / names
+            if not root.is_dir():
+                root = base / ("cpu" if "cpu" in controllers else "memory")
+        else:
+            continue
+        path = root
+        for component in ("", *Path(relative.strip("/")).parts):
+            if component == "..":
+                break
+            path = path / component
+            try:
+                if not names:
+                    quota, period = read(path / "cpu.max").split()
+                elif "cpu" in controllers:
+                    quota = read(path / "cpu.cfs_quota_us")
+                    period = read(path / "cpu.cfs_period_us")
+                else:
+                    quota, period = "max", "1"
+                if quota != "max" and int(quota) > 0 and int(period) > 0:
+                    capacity = min(capacity, int(quota) / int(period))
+            except (OSError, ValueError):
+                pass
+            try:
+                value = read(path / ("memory.max" if not names else "memory.limit_in_bytes"))
+                if value != "max" and int(value) >= 0:
+                    ram = min(ram, int(value) // 1048576)
+            except (OSError, ValueError):
+                pass
+    return capacity, ram
+
+
+def resources():
+    cpus = sorted(os.sched_getaffinity(0))
+    ram = int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0]) // 1024
+    capacity, ram = budget(cpus, ram, Path("/proc/self/cgroup").read_text())
+    return cpus, capacity, ram
+
+
+def limits(profile, capacity, ram_mb):
+    # Only adjust ceilings. Existing larger administrator values take precedence.
+    if profile == "balanced" or ram_mb < 1536 or capacity < 1:
         return 0
-    return 32 if ram_mb >= 8192 else 16 if ram_mb >= 4096 else 0
+    memory_cap = 32 if ram_mb >= 7680 else 16 if ram_mb >= 3584 else 8
+    cpu_cap = 32 if capacity >= 8 else 16 if capacity >= 4 else 8
+    return min(memory_cap, cpu_cap) if profile == "auto" else memory_cap
 
 
 def queues():
@@ -178,13 +229,15 @@ def install_bbr():
     return False
 
 
-def apply(profile, bbr, state):
-    cpus = sorted(os.sched_getaffinity(0))
-    ram = int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0]) // 1024
-    cap = limits(profile, cpus, ram)
-    print("profile", profile, "available CPUs", len(cpus), "RAM MiB", ram)
+def apply(profile, bbr, state, refresh=False):
+    cpus, capacity, ram = resources()
+    cap = limits(profile, capacity, ram)
+    print("profile", profile, "logical CPUs", len(cpus), "CPU budget", capacity, "RAM MiB", ram, "buffer target MiB", cap or "unchanged")
     desired = {}
-    if bbr:
+    if refresh:
+        if str(CC) in state:
+            desired[str(CC)] = state[str(CC)]["set"]
+    elif bbr:
         if load_bbr():
             desired[str(CC)] = "bbr"
         else:
@@ -215,11 +268,16 @@ def main(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(STATE.read_text()) if STATE.exists() else {}
         if args == ["status"]:
+            cpus, capacity, ram = resources()
+            print("CPUs:", len(cpus), "CPU budget:", capacity, "RAM MiB:", ram)
             print("TCP default:", read(CC))
             print("Profile:", PROFILE.read_text().strip() if PROFILE.exists() else "disabled")
             for path in (NET / "tcp_rmem", NET / "tcp_wmem", *queues()):
                 print(path, read(path))
             return
+        boot = read(Path("/proc/sys/kernel/random/boot_id"))
+        if any(e.get("boot") != boot for e in state.values()):
+            state = {}
         if args == ["restore"]:
             restore(state)
             PROFILE.unlink(missing_ok=True)
@@ -229,6 +287,11 @@ def main(args):
             if not install_bbr():
                 print("WARNING: no usable BBR for the running kernel. Check host kernel support.",file=sys.stderr)
             return
+        refresh = args == ["refresh"]
+        if refresh:
+            if not PROFILE.exists() or json.loads(PROFILE.read_text())[0] != "auto":
+                return
+            args = json.loads(PROFILE.read_text())
         if args == ["boot"]:
             if not PROFILE.exists():
                 return
@@ -239,10 +302,7 @@ def main(args):
                 time.sleep(0.5)
         if len(args) != 2 or args[0] not in ("auto", "balanced", "throughput") or args[1] not in ("on", "off"):
             raise SystemExit("Usage: grectl-tune auto|balanced|throughput on|off OR status|restore")
-        boot = read(Path("/proc/sys/kernel/random/boot_id"))
-        if any(e.get("boot") != boot for e in state.values()):
-            state = {}
-        apply(args[0], args[1] == "on", state)
+        apply(args[0], args[1] == "on", state, refresh)
         for entry in state.values():
             entry["boot"] = boot
         save(STATE, state)

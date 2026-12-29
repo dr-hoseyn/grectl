@@ -44,7 +44,7 @@ fetch(){ curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$base/$1"
 setup_performance(){
  local helper=/usr/local/bin/grectl-tune svc=/etc/systemd/system/grectl-performance.service
  fetch tune.py
- (cd "$tmp" && echo '38f6e877f9078c90788b1e3068932a26ee6c7e559521633ee13dbf59f5425ae5  tune.py' | sha256sum --strict -c -)
+ (cd "$tmp" && echo '1cc660710eacd74c49ac7dda34f4ae55914de186f9e440a1dba17bec65777b47  tune.py' | sha256sum --strict -c -)
  cat > "$tmp/performance.service" <<'PERF'
 [Unit]
 Description=grectl host TCP defaults and receive steering
@@ -61,14 +61,42 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 PERF
+ local refresh=/etc/systemd/system/grectl-refresh.service timer=/etc/systemd/system/grectl-refresh.timer
+ cat > "$tmp/refresh" <<'REFRESH'
+[Unit]
+Description=Adapt grectl TCP limits to available host resources
+ConditionPathExists=/var/lib/grectl/performance.profile
+After=grectl-performance.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/grectl-tune refresh
+UMask=0077
+REFRESH
+ cat > "$tmp/timer" <<'TIMER'
+[Unit]
+Description=Recheck grectl resource budget every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+TIMER
+ if [[ -e $refresh ]] && ! cmp -s "$tmp/refresh" "$refresh"; then die "Preserving existing $refresh"; fi
+ if [[ -e $timer ]] && ! cmp -s "$tmp/timer" "$timer"; then die "Preserving existing $timer"; fi
  if [[ -e $helper ]] && ! cmp -s "$tmp/tune.py" "$helper"; then die "Preserving existing $helper"; fi
  if [[ -e $svc ]] && ! cmp -s "$tmp/performance.service" "$svc"; then die "Preserving existing $svc"; fi
  install -m 0755 "$tmp/tune.py" "$helper"
  install -m 0644 "$tmp/performance.service" "$svc"
+ install -m 0644 "$tmp/refresh" "$refresh"
+ install -m 0644 "$tmp/timer" "$timer"
  systemctl daemon-reload
  systemctl enable grectl-performance.service
  if [[ $bbr == on ]]; then "$helper" install-bbr </dev/null; fi
  "$helper" "$profile" "$bbr"
+ systemctl enable --now grectl-refresh.timer
  "$helper" status
 }
 if [[ $role == tune ]]; then

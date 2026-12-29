@@ -14,13 +14,35 @@ spec.loader.exec_module(t)
 
 class Tests(unittest.TestCase):
     def test_auto(self):
-        self.assertEqual(t.limits("auto",range(8),8192),32)
-        self.assertEqual(t.limits("auto",range(8),4096),16)
-        self.assertEqual(t.limits("auto",range(8),2048),0)
-        self.assertEqual(t.limits("auto",range(4),8192),0)
-        self.assertEqual(t.limits("balanced",range(16),8192),0)
+        self.assertEqual(t.limits("auto",8,8192),32)
+        self.assertEqual(t.limits("auto",8,4096),16)
+        self.assertEqual(t.limits("auto",8,2048),8)
+        self.assertEqual(t.limits("auto",4,8192),16)
+        self.assertEqual(t.limits("balanced",16,8192),0)
         self.assertEqual(t.mask(range(8)), "000000ff")
         self.assertEqual(t.mask([0,33]), "00000002,00000001")
+
+    def test_cgroup(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            group=base/"slice"/"service"
+            group.mkdir(parents=True)
+            (group/"cpu.max").write_text("max 100000")
+            (group.parent/"cpu.max").write_text("150000 100000")
+            (group/"memory.max").write_text(str(2048*1048576))
+            self.assertEqual(t.budget(range(16),32768,"0::/slice/service",base),(1.5,2048))
+            self.assertEqual(t.limits("auto",0.5,1024),0)
+            self.assertEqual(t.limits("auto",2,8192),8)
+
+    def test_legacy(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            (base/"memory").mkdir()
+            (base/"cpu").mkdir()
+            (base/"memory"/"memory.limit_in_bytes").write_text(str(1024*1048576))
+            (base/"cpu"/"cpu.cfs_quota_us").write_text("200000")
+            (base/"cpu"/"cpu.cfs_period_us").write_text("100000")
+            self.assertEqual(t.budget(range(16),32768,"2:cpu:/\n1:memory:/",base),(2,1024))
 
     def test_restore_and_operator_changes(self):
         with tempfile.TemporaryDirectory() as d:

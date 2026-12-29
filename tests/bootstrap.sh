@@ -33,6 +33,8 @@ for side in foreign iran; do
    test "$(ip netns exec installtest sysctl -n net.ipv4.tcp_congestion_control)" = bbr
    echo BBR_ACTIVE
  fi
+ systemctl is-active --quiet grectl-refresh.timer
+ ip netns exec installtest grectl-tune refresh
  run_setup tune --profile throughput
  ip netns exec installtest grectl-tune boot
  ip netns exec installtest grectl-tune status
