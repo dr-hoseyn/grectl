@@ -1,6 +1,6 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.1)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.2)
 
 ## One command per server
 
@@ -10,16 +10,16 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.1/grectl_0.7.1_amd64.deb -o grectl.deb; echo '462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.2/grectl_0.7.2_amd64.deb -o grectl.deb; echo 'ae0f52f3f3c1afb1b659f3814ae2011f929b8807a722726d6315706e0007359d  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.1/grectl_0.7.1_amd64.deb -o grectl.deb; echo '462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.2/grectl_0.7.2_amd64.deb -o grectl.deb; echo 'ae0f52f3f3c1afb1b659f3814ae2011f929b8807a722726d6315706e0007359d  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
-From a healthy packaged v0.6.0 or v0.7.0 installation run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
+From a healthy packaged v0.6.0, v0.7.0 or v0.7.1 installation run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.1; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5  0.7.1.deb' | sha256sum -c -; dpkg-deb -x 0.7.1.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.1.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.2; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' 'ae0f52f3f3c1afb1b659f3814ae2011f929b8807a722726d6315706e0007359d  0.7.2.deb' | sha256sum -c -; dpkg-deb -x 0.7.2.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.2.deb 0.5.0.deb)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
@@ -33,6 +33,14 @@ bash setup.sh iran --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8
 ## Version 0.7
 
 Run `sudo grectl dashboard` for per-interface RX/TX from the local host's perspective, the target split, conntrack use, per-core CPU load, kernel errors and congestion indicators. Do not add WAN and GRE byte counts together. The same payload can appear on both. `sudo grectl profile` reports RTT and loss windows of 10, 60 and 900 seconds. Short windows containing very few samples can be noisy. `sudo grectl history` returns JSON summaries stored once per minute in 168 rotating UTC hour files under /var/lib/grectl. A restart resets the in-memory windows. Empty periods have no records.
+
+### Interpreting speed in 0.7.2
+
+While TCP clients are active, run `sudo grectl doctor` on the service host. The TCP sender summary counts established local IPv4 sockets between the configured inner addresses and reports the algorithm per path. An application can choose a different algorithm from the host default. The summary groups sockets without printing individual clients. Other doctor sections contain network addresses and logs. Review before sharing. A sample can miss short connections. An ingress that forwards TCP cannot choose an external client's algorithm.
+
+The dashboard reports whether capacity weighting is available. If a GRE sample is missing for any configured path, the selector uses the quality-based fallback for all paths. After at least three observed windows, two windows over 1 Mbit/s and above twice the short GRE sample in the same direction also suspend weighting. The corresponding `probe_below_traffic_path_N` alert identifies the path. The limit is a conservative heuristic. Live traffic can include concurrent streams and other protocols. Emergency failover still operates. The eligibility check is repeated as the 15-minute history rolls over. The Prometheus gauge is `grectl_capacity_weighting_available`.
+
+[Download the offline Persian comparison](https://github.com/dr-hoseyn/grectl/releases/download/v0.7.2/grectl-performance-fa.html). It shows earlier paired VPS and Linux port tests. [Test methodology](TESTING.md).
 
 ### Large port lists in 0.7.1
 

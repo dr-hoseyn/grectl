@@ -1,5 +1,11 @@
 # Test and performance report
 
+## Release 0.7.2
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52620645000) built commit fce5f54. The package SHA-256 is `ae0f52f3f3c1afb1b659f3814ae2011f929b8807a722726d6315706e0007359d`. All 26 Rust and 22 Python tests passed. The isolated upgrade test starts with the published 0.7.1 package and includes a listener with a per-socket Reno override. A second network namespace opens a TCP connection through GRE. The installed doctor command must identify that active connection as Reno. Local parser tests cover unrelated sockets, alternate paths, missing algorithm data and the forwarding-only role.
+
+The selector tests cover incomplete samples, repeated traffic above the short probe rate and the warmup period before the guard takes effect. No additional public WAN traffic was used for this patch. The [offline report](https://github.com/dr-hoseyn/grectl/releases/download/v0.7.2/grectl-performance-fa.html) uses the 48 measurements from the 0.7.0 WAN trial and the 36 receiver measurements from the 0.7.1 port benchmark below.
+
 ## Release 0.7.1
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52618877891) built commit 5bf381a. The SHA-256 of the amd64 package is `462fb830989fa7b53f5181255c3089a15fcc2bc3e8d5036a608bc9d2c6259be5`. All 26 Rust tests and 21 Python tests passed, with Clippy warnings treated as errors. The following integration checks use disposable Linux namespaces. The paired VPS comparison below remains the 0.7.0 trial. No additional WAN load was generated for this maintenance release.
