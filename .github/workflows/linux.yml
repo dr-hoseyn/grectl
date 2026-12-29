@@ -22,6 +22,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y nftables iproute2 iputils-ping iperf3
           sudo modprobe ip_gre || true
+          sudo sh packaging/install.sh
+          sudo systemd-analyze verify grectl@gre1.service
+          sudo sh packaging/uninstall.sh
           sudo bash tests/netns.sh
           sudo bash tests/netns.sh compare
       - uses: actions/upload-artifact@v6

@@ -79,6 +79,14 @@ pub fn underlay(c: &Config) -> Result<(String, u32)> {
         .unwrap_or(mtu as u64);
     Ok((dev.to_owned(), mtu.min(path as u32)))
 }
+fn check_peer(c: &Config) -> Result<()> {
+    let peer = json(&["-j", "route", "get", &c.peer.to_string()])?;
+    ensure!(
+        peer.first().is_some_and(|v| v["dev"] == c.name),
+        "peer routed outside tunnel"
+    );
+    Ok(())
+}
 fn check_routes(c: &Config) -> Result<Vec<String>> {
     let mut missing = Vec::new();
     for r in &c.routes {
@@ -244,6 +252,7 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         && missing.is_empty()
         && old.as_ref().is_some_and(|s| s.mtu == mtu && s.cfg == *c)
     {
+        check_peer(c)?;
         return Ok(false);
     }
     let mut u = Undo::default();
@@ -288,11 +297,7 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         }
         ensure!(underlay(c)?.0 == dev, "underlay changed");
         ensure!(addr(c)?, "address missing");
-        let peer = json(&["-j", "route", "get", &c.peer.to_string()])?;
-        ensure!(
-            peer.first().is_some_and(|v| v["dev"] == *n),
-            "peer routed outside tunnel"
-        );
+        check_peer(c)?;
         let snapshot = details(&link(n)?.context("link disappeared")?);
         ensure!(
             snapshot["up"] == true && snapshot["mtu"] == mtu,

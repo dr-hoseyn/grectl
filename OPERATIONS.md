@@ -1,0 +1,28 @@
+# Operating model
+
+## Boundaries
+
+Each grectl instance owns one Linux GRE interface, its point-to-point IPv4 address, optional main-table routes marked with protocol 242 and a private IPv4 nftables table. The service side normally needs no NAT table. Netlink is accessed through iproute2 and nft. Rust performs no packet forwarding. This keeps the implementation synchronous and auditable at the cost of spawning short-lived utilities on each poll. The daemon requires no inbound management port.
+
+The controller uses serde for strict configuration and state, toml for the input format, serde_json for kernel tool output and reports, ipnet for validated prefixes, anyhow for error context and signal-hook for Unix shutdown/reload. There is no custom crypto or application unsafe code.
+
+System prerequisites include ip_gre support and CAP_NET_ADMIN plus CAP_NET_RAW. The systemd unit limits capabilities and makes system paths read-only. Protect the binary, configuration, state and entire command search path from untrusted writers. Only use GRECTL_STATE for a private trusted directory in tests. Commands run with elevated network privileges. No secrets belong in TOML. Snapshots contain endpoint addresses and GRE keys in plain text. Review diagnostics before sharing.
+
+## Reconciliation
+
+1. Read the current kernel state, persisted instance record and route to the outer remote. Refuse existing unowned interfaces or conflicting nftables tables.
+2. Validate local MTU and selected routes. Never set the default route, flush shared tables, rewrite sysctls or modify the administrator's filter policy. Static routes are opt-in. Avoid any subnet overlapping management, DNS or existing service routes. A more-specific static route can redirect management traffic even if the default route stays in place.
+3. Add missing objects, apply the NAT batch in one nft transaction and atomically rename the state file. Failed applies attempt compensating operations. There is no cross-kernel transaction. Concurrent privileged edits, process kills and power loss can leave partial state. Stop competing writers. Inspect ownership before manual cleanup. Do not assign routes, addresses or policy objects to an interface managed by grectl.
+4. Poll each instance independently. A missing owned object can be restored. An observed mismatch in an existing interface, IPv4 address, managed route or table blocks reconciliation for that instance and logs a warning. A manually deleted object can reappear. For permanent removal stop the unit, use the delete command and update the configuration. Backoff and jitter limit retries. The file lock prevents concurrent grectl writers for the same name and state directory.
+
+## Diagnosis
+
+- **Connection not working:** Compare the on-host address with local, check the outer route, protocol 47 in both directions and provider support. The examples assume directly addressable IPv4 endpoints. Do not treat successful public ICMP as a GRE test.
+- **Unreachable:** Each host sends an independent ICMP echo through the GRE device. Defaults are one probe per four seconds, one-second timeout, three consecutive losses. Detection is roughly 9–13 seconds depending on phase and scheduling. Missing replies alone never authorize link recreation. An ICMP filter, overloaded peer or path failure may all look alike. A successful echo does not test the actual service.
+- **Echo succeeds, client fails:** Check the service bind address, forwarding policy on ingress, reverse-path filtering, NAT chain precedence, existing conntrack state and return route. GRE management cannot restore a remote service. Use a fresh client connection after a port reload.
+- **Small packets work:** Automatic MTU subtracts 20 bytes for IPv4 and four for GRE, plus four for an optional key, from the smaller known route/device budget. Explicit mtu must fit. TTL defaults to 64 and TOS to zero. A large DF echo failure suggests investigating PMTU, ICMP and hidden encapsulation. It cannot prove a particular cause. Measure the path and set a lower manual MTU when necessary.
+- **Conflict after reboot:** Review journal and compare the saved record with ip and nft output. Prevent other managers from restoring the same devices or tables. A stale record never authorizes adopting a replacement device with a new interface index.
+
+## Security scope
+
+Raw GRE does not prevent spoofing, replay or inspection. Restrict protocol 47 to the peer and restrict forwarded services to their intended audience. For an existing WireGuard or IPsec deployment, route the outer endpoints through the independently secured network and account for its effective MTU. grectl does not provision keys, verify IPsec coverage or enforce an encrypted path. Check these policies separately. No REST API or remote shell is exposed. Only CLI metrics are provided.

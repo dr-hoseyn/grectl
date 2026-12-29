@@ -20,7 +20,7 @@ use std::{
 };
 
 const USAGE: &str = "grectl [-c FILE] [--json] COMMAND
-  config validate | config reload | plan | apply | run
+  config validate | config backup | config reload | plan | apply | run
   tunnel create|up|down|delete|list|inspect
   status | health | diagnose | metrics
   down/delete require --confirm and a stopped daemon
@@ -108,7 +108,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
                             event("applied", &c.name)
                         }
                         if last_change.is_some_and(|t: Instant| t.elapsed().as_secs() < 120) {
-                            strikes += 1
+                            strikes = strikes.saturating_add(1)
                         } else {
                             strikes = 0
                         }
@@ -136,14 +136,12 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             first = false;
         }
         let prev = h.state.clone();
-        let ms = if h.error.is_none() {
-            probe(&c, None).ok()
-        } else {
-            None
-        };
-        h.observe(ms, c.failures.unwrap_or(3));
         if h.error.is_some() {
+            h.checked = now();
+            h.latency_ms = None;
             h.state = "conflict_or_error".into()
+        } else {
+            h.observe(probe(&c, None).ok(), c.failures.unwrap_or(3));
         }
         if h.state != prev {
             event("health", &h.state)
@@ -191,6 +189,23 @@ fn execute() -> Result<()> {
     }
     let c = Config::read(&cfg)?;
     let path = file(&c, "json");
+    if op == "config backup" {
+        let backup = cfg.with_extension("toml.bak");
+        let mut out = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)
+            .context("backup already exists or directory inaccessible")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            out.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        std::io::copy(&mut fs::File::open(&cfg)?, &mut out)?;
+        out.sync_all()?;
+        print_value(json!({"backup":backup}), machine);
+        return Ok(());
+    }
     let result = match op.as_str() {
         "config validate" => json!({"valid":true,"tunnel":c.name,"mappings":c.mappings()?.len()}),
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),

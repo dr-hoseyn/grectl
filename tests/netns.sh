@@ -34,6 +34,20 @@ if [[ ${1:-} == compare ]]; then
   exit 0
 fi
 set -x
+A config backup
+cmp "$tmp/a.toml" "$tmp/a.toml.bak"
+if A config backup; then exit 1; fi
+# Cause a late failure after link creation to verify compensation.
+mkdir "$tmp/tools"
+cat > "$tmp/tools/nft" <<'STUB'
+#!/bin/sh
+if [ "$1" = "-f" ]; then cat >/dev/null; exit 42; fi
+exec /usr/sbin/nft "$@"
+STUB
+chmod +x "$tmp/tools/nft"
+if ip netns exec "$a" env PATH="$tmp/tools:$PATH" GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" apply; then exit 1; fi
+if ip -n "$a" link show gre1; then exit 1; fi
+test ! -e "$tmp/left/gre1.json"
 B apply
 A plan | python3 -c 'import sys,json; print(json.load(sys.stdin)["nft_batch_for_new_table"])' | ip netns exec "$a" nft -c -f -
 A apply
