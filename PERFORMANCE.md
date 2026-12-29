@@ -48,6 +48,14 @@ For example, eight CPUs with 4 GiB yields 16 MiB. A two-CPU quota with 16 GiB yi
 
 In auto mode an average of at least 20,000 received packets/s or at least ten new drops in a sample interval triggers the higher target. Two quiet intervals release it. With at least two effective CPUs and 2 GiB the helper can enable supported GRO/GSO, set an unused RPS mask and increase a default 1000-packet GRE queue to 1500 or 2048. Throughput mode requests this continuously when applied. Device changes are tracked by boot and interface index. The helper does not adjust physical NIC offloads. When busy with at least four effective CPUs and 4 GiB, the auto buffer target can grow by up to 8 MiB, capped at 40 MiB. Check the journal for driver restrictions.
 
+### Feedback in 0.6
+
+With a recent health report the auto profile uses per-core load for receive steering on eligible GRE devices. It excludes cores at or above 95% utilization when at least two less busy cores remain. CPU quotas still limit total capacity.
+
+At each refresh the helper compares host UDP send and receive buffer error counters in /proc/net/snmp with its previous sample. An increase opens a 120-second window. With at least 2 GiB of effective RAM it can raise udp_rmem_min and udp_wmem_min to 8 KiB, or 16 KiB at 8 GiB and above. Higher existing settings take precedence. At the first refresh after the window expires it releases its changes unless pressure recurs. These are host-wide minimums under memory pressure. Other UDP applications can also trigger this behavior.
+
+Correlated RTT inflation and TCP retransmissions warrant reviewing the current congestion control algorithm. The daemon reports this condition without changing the host default while connections are active.
+
 ## Connection tracking
 
 The auto profile checks the host conntrack table when applied and at each one-minute refresh. If usage reaches 80% and the current limit matches the bucket count, grectl may make one increase of up to 25%. A conservative sizing estimate limits the new entry count to 2% of effective RAM at 1 KiB per entry. This heuristic cannot guarantee actual memory usage. The helper skips unknown or larger limits and keeps its increase until profile change, restore or reboot. An operator change after tuning takes precedence. Choose balanced if you manage these limits separately. See `sudo grectl profile` for current count, limit, percentage and alerts.

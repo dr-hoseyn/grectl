@@ -1,5 +1,46 @@
 # Test and performance report
 
+## Release 0.6.0
+
+### Linux verification
+
+The [package build](https://github.com/dr-hoseyn/grectl/actions/runs/52611548939) used commit 7125aa6. Only tests, CI and documentation changed after this build. The release uses the same Debian artifact as the WAN test. Its SHA-256 is `e443c64d0e1931b5047a2a127f4929d3caffae4588ad32200aad4e8b05e59962`.
+
+- 20 Rust tests, 10 tuning tests and 5 administration tests passed. Clippy reported two style warnings.
+- Installer, quality, IPv4 and IPv6 backup tests passed on Ubuntu 24.04. A separate namespace test held 10,000 live TCP connections.
+- Of 120 new TCP connections, 58 used the first path and 62 used the second. For UDP the counts were 66 and 54. Each UDP socket received all four replies from one path.
+- The [upgrade test](https://github.com/dr-hoseyn/grectl/actions/runs/52612292272) installed the published 0.5.0 package with a live GRE peer in an isolated namespace. An injected verification failure after installing 0.6.0 exercised APT downgrade and service recovery. A second upgrade succeeded and the config matched its backup.
+
+### Ten-minute paired WAN trial
+
+Both versions ran during the same 600-second window on two VPS hosts with an IPv4 primary and IPv6 backup. An isolated client on the Iran ingress connected through the forwarding rules to a private echo and bulk service on the other host. Public clients could not access the test ports. The client-to-ingress Internet leg is outside this measurement.
+
+The 0.5.0 baseline used automatic failover. Version 0.6.0 used optional balancing and active UDP echo. The trial compares these configurations together. Both used the existing CUBIC host defaults, with no host performance profile installed. This trial does not measure a BBR change or isolate the effect of the new binary.
+
+Bulk transfers used alternating 10-second slots for each version, reversing order in round two. Download measures data received in Iran. Upload counts bytes reported by the remote receiver. Each cell gives three observations and their median in decimal Mbit/s. Echo checks ran alongside bulk transfers.
+
+| Direction and parallel TCP streams | 0.5.0 samples | Median | 0.6.0 samples | Median |
+|---|---|---:|---|---:|
+| Download, 1 | 0.47, 1.213, 0.711 | 0.711 | 0.73, 1.447, 0.608 | 0.73 |
+| Download, 8 | 12.585, 11.778, 7.977 | 11.778 | 8.967, 7.941, 6.448 | 7.941 |
+| Upload, 1 | 166.252, 195.664, 207.566 | 195.664 | 184.392, 153.512, 179.831 | 179.831 |
+| Upload, 8 | 1191.969, 914.149, 1126.171 | 1126.171 | 858.626, 1011.771, 983.617 | 983.617 |
+
+| Measurement | 0.5.0 | 0.6.0 with split |
+|---|---:|---:|
+| TCP echo success, median including connect | 195/195, 202.3 ms | 195/195, 211.7 ms |
+| UDP echo success, median | 290/293, 100.8 ms | 288/293, 105.7 ms |
+| Ingress CPU, mean RSS | 1.90%, 1517 KiB | 2.49%, 1666 KiB |
+| Service CPU, mean RSS | 2.39%, 1505 KiB | 2.36%, 1678 KiB |
+
+Echo medians include successful requests only. CPU represents a percentage of one core for the manager and waited children. It excludes kernel forwarding costs outside those processes. The ingress reported 50/50 in 155 of 298 snapshots and 80/20 in 66. Both versions recorded four suspect ingress snapshots. On the service host both reported unreachable in ten snapshots during the ICMP block.
+
+A 25-second outbound ICMP block on the two primary test interfaces dropped 84 packets. The old manager recorded a switch to IPv6 about 4 seconds after the block started. The new manager recorded it after about 6 seconds. During that interval each version completed all 8 TCP and 13 UDP echo probes started by the test client. This checks reaction to a lost health signal. It does not simulate a complete data-plane outage or demonstrate migration of established sessions.
+
+The sample is short and the two directions differed substantially. The three slots per condition cannot separate changes in network capacity from implementation differences. Balancing is opt-in via `--balance` on ingress. The default continues to use one active path with automatic failover. No persistent installation was made on either test host.
+
+Eight-stream download had a 32.6% lower median with the candidate configuration. Eight-stream upload was 12.7% lower. A repeat with identical single-path settings would be needed to estimate the version effect alone.
+
 ## Release 0.5.0
 
 [Ubuntu 24.04 CI](https://github.com/dr-hoseyn/grectl/actions/runs/52607767589) exercised commit 922de60. The packaged installer was tested on both roles, including checksum rejection, repeat setup, menu startup, diagnostics, BBR, upgrade from simulated older state, loss of volatile links and firewall tables, service restart, restoration and removal. In the isolated installer test the opposite server is deliberately absent. Preflight reports no response and setup continues. This is a reboot simulation, not a physical power cycle.
