@@ -6,9 +6,10 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 role=${1:-}
 case "$role" in
  iran|foreign|upgrade|tune|remove) shift;;
- *) echo 'Usage: grectl-setup iran|foreign|upgrade|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
+ *) echo 'Usage: grectl-setup iran|foreign|upgrade|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--mode gre|fou|auto] [--fou-port N] [--backup-mode gre|fou] [--ingress-ipv4 IP] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
 esac
 profile=auto bbr=on restore_forwarding=0 balance=off echo_port=
+mode=gre backup_mode= fou_port=4754 ingress_ipv4=
 peer= local_ip= backup= backup_local= ports= ssh_port= print=0
 while (($#)); do
  case "$1" in
@@ -18,6 +19,10 @@ while (($#)); do
  --udp-echo-port) echo_port=$2;;
  --no-bbr) bbr=off; shift; continue;;
  --print) print=1; shift; continue;;
+ --mode) mode=$2;;
+ --fou-port) fou_port=$2;;
+ --backup-mode) backup_mode=$2;;
+ --ingress-ipv4) ingress_ipv4=$2;;
  --peer) peer=$2;;
  --local) local_ip=$2;;
  --backup) backup=$2;;
@@ -95,7 +100,9 @@ if [[ $role == tune ]]; then
  exit 0
 fi
 if [[ -z $peer ]]; then
- ask 'Other server primary IPv4: ' peer
+ ask 'Other server primary IPv4 or IPv6: ' peer
+ ask "Transport gre/fou/auto (Enter for $mode): " choice
+ mode=${choice:-$mode}
  ask 'Backup peer IPs, comma-separated (Enter to skip): ' backup
 fi
 if [[ $role == iran && -z $ports ]]; then
@@ -107,15 +114,15 @@ if [[ $role == iran && -z $ssh_port ]]; then
  ssh_port=${ssh_port:-22}
 fi
 render(){
- python3 - "$role" "$local_ip" "$peer" "$backup_local" "$backup" "$ports" "$ssh_port" "$balance" "$echo_port" <<'PY'
+ python3 - "$role" "$local_ip" "$peer" "$backup_local" "$backup" "$ports" "$ssh_port" "$balance" "$echo_port" "$mode" "$backup_mode" "$fou_port" "$ingress_ipv4" <<'PY'
 import ipaddress as ip, json, re, subprocess, sys
-role, local, peer, bl, br, ports, ssh, balance, echo_port = sys.argv[1:]
+role, local, peer, bl, br, ports, ssh, balance, echo_port, mode, backup_mode, fou_port, ingress = sys.argv[1:]
 def check(ok, message):
     if not ok:
         sys.exit(message)
 def pair(a, b, primary=False):
     remote = ip.ip_address(b)
-    check(not primary or remote.version==4, "Primary peer must be IPv4")
+
     if not a:
         r = json.loads(subprocess.check_output(["ip","-j","route","get",str(remote)]))[0]
         a = r.get("prefsrc") or r.get("src")
@@ -126,34 +133,65 @@ def pair(a, b, primary=False):
         check(not (x.is_multicast or x.is_loopback or x.is_unspecified or x.is_link_local or "%" in str(x)), "Unusable endpoint")
     return local, remote
 check(not bl or br, "Missing backup peer")
+check(mode in ("gre","fou","auto"),"Expected gre, fou or auto")
+check(not backup_mode or (br and backup_mode in ("gre","fou")),"Expected gre or fou with a backup")
+check(fou_port.isdecimal() and 0<int(fou_port)<=65535,"Invalid FOU port")
+next_port=int(fou_port)
+def transport(kind, keyed=False):
+    global next_port
+    if kind=="fou":
+        check(next_port<=65535,"FOU port range overflow")
+        print(f"fou_port = {next_port}")
+        if keyed: print(f"key = {next_port}")
+        next_port+=1
 i=1 if role=="iran" else 2
 def write_pair(a,b,n):
     print(f'local = "{a}"\nremote = "{b}"\ninner = "10.77.{n}.{i}"\npeer = "10.77.{n}.{3-i}"')
 print('name = "gre1"')
 if balance=="on":
-    check(role=="iran" and br,"Balancing needs ingress with backup")
+    check(role=="iran" and (br or mode=="auto"),"Balancing needs ingress with backup")
     print("balance = true")
 if echo_port:
     check(role=="iran" and echo_port.isdecimal() and 0<int(echo_port)<=65535,"Invalid UDP echo port")
     print("udp_echo_port = "+str(int(echo_port)))
 main = pair(local,peer,True)
 write_pair(*main,0)
+transport(mode)
+if role=="iran" and main[0].version==6:
+    if not ingress:
+        addresses=json.loads(subprocess.check_output(["ip","-j","-4","addr","show","scope","global"]))
+        candidates=[a["local"] for dev in addresses for a in dev["addr_info"] if a["scope"]=="global" and not dev["ifname"].startswith("gre")]
+        check(len(candidates)==1,"Specify --ingress-ipv4 for forwarded services")
+        ingress=candidates[0]
+    print(f'ingress_ipv4 = "{ip.IPv4Address(ingress)}"')
+else:
+    check(not ingress,"--ingress-ipv4 requires IPv6 transport on ingress")
 if role=="iran":
     check(ssh.isdecimal() and 0<int(ssh)<65536,"Invalid SSH port")
     print(f'management_ports = [{int(ssh)}]')
 else:
     check(not ports,"Only the ingress host accepts port rules")
+offset=int(mode=="auto")
+if offset:
+    print("[backup]")
+    write_pair(*main,1)
+    transport("fou",True)
 if br:
     remotes = br.split(",")
     locals_ = bl.split(",") if bl else [""]*len(remotes)
-    check(len(remotes)==len(locals_) and len(remotes)<=8,"Expected matching lists of up to eight backups")
-    seen={main}
-    for n,(a,b) in enumerate(zip(locals_,remotes),1):
+    check(len(remotes)==len(locals_) and len(remotes)+offset<=8,"Expected matching lists of up to eight backups")
+    seen={(main,"gre" if offset else mode)}
+    if offset: seen.add((main,"fou"))
+    for n,(a,b) in enumerate(zip(locals_,remotes),1+offset):
         other=pair(a.strip(),b.strip())
-        check(other not in seen,"Duplicate backup")
-        seen.add(other)
+        kind=backup_mode or ("gre" if offset else mode)
+        check((other,kind) not in seen,"Duplicate backup")
+        keyed=any(pair==other for pair,_ in seen)
+        seen.add((other,kind))
         print("[backup]" if n==1 else "[[backups]]")
         write_pair(*other,n)
+        transport(kind,keyed)
+        if keyed and kind=="gre": print("key = 1")
 if role=="iran":
     for entry in ports.split(","):
         m=re.fullmatch(r"(tcp|udp|both):(\d+(?:-\d+)?)(?::(\d+(?:-\d+)?))?",entry.strip())
@@ -228,7 +266,19 @@ if [[ ! -e $config ]]; then
  if systemctl is-active --quiet "$unit" || systemctl is-enabled --quiet "$unit"; then die "Existing service requires manual review"; fi
 fi
 modprobe ip_gre || true
-if [[ $backup == *:* ]]; then modprobe ip6_gre || true; fi
+if [[ $backup == *:* || $peer == *:* ]]; then modprobe ip6_gre || true; fi
+if grep -q '^fou_port =' "$tmp/config"; then
+ for module in fou fou6; do
+   if [[ $module == fou6 && $peer != *:* && $backup != *:* ]]; then continue; fi
+   if ! modprobe "$module"; then
+     for pkg in "linux-modules-extra-$(uname -r)" "linux-modules-$(uname -r)"; do
+       apt-cache show "$pkg" >/dev/null 2>&1 || continue
+       apt-get install -y --no-remove "$pkg" && modprobe "$module" && break
+     done
+     modprobe "$module" || die "FOU unavailable for running kernel"
+   fi
+ done
+fi
 /usr/bin/grectl-admin preflight "$tmp/config"
 install -d -m 0700 /etc/grectl /var/lib/grectl
 systemctl daemon-reload

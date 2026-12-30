@@ -66,7 +66,10 @@ def send(s):
     while clock() < end and n < LIMIT:
         s.settimeout(max(0.01, end - clock()))
         try:
-            n += s.send(BLOCK[:min(len(BLOCK), LIMIT - n)])
+            written = s.send(BLOCK[:min(len(BLOCK), LIMIT - n)])
+            if not written:
+                raise OSError("Calibration socket stopped accepting data")
+            n += written
         except socket.timeout:
             break
     s.settimeout(3)
@@ -74,19 +77,38 @@ def send(s):
 
 
 def receive(s):
-    start = clock()
-    n = 0
-    while n < LIMIT and clock() - start < 1.5:
-        s.settimeout(max(0.01, 1.5 - (clock() - start)))
-        try:
-            data = s.recv(min(65536, LIMIT - n))
-        except socket.timeout:
-            break
-        if not data:
-            break
-        n += len(data)
-    s.settimeout(3)
-    return round(n * 8e-6 / max(0.001, clock() - start), 4)
+    # The upload starts immediately after a token. The reverse transfer
+    # can wait for the other end to drain the upload and turn around.
+    # Measure bytes *after* the first read, using the same clock at both ends.
+    deadline = clock() + 1.5
+    buf = bytearray(65536)
+    total = first_size = 0
+    first_at = last_at = None
+    try:
+        while total < LIMIT:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                return 0.
+            s.settimeout(remaining)
+            n = s.recv_into(buf, min(len(buf), LIMIT - total))
+            if not n:
+                break
+            total += n
+            last_at = clock()
+            if first_at is None:
+                first_at, first_size = last_at, n
+    except socket.timeout:
+        return 0.
+    finally:
+        s.settimeout(3)
+    if first_at is None or total <= first_size or last_at > deadline:
+        return 0.
+    elapsed = last_at - first_at
+    # A time-limited sender may finish below the cap. A tiny burst followed
+    # by EOF is insufficient evidence, even if the buffered read was fast.
+    if total < LIMIT and (elapsed < 0.25 or total - first_size < 16384):
+        return 0.
+    return round((total - first_size) * 8e-6 / max(0.001, elapsed), 4)
 
 
 def algorithm(sock, cc):
@@ -196,7 +218,7 @@ def measure(paths):
                 except OSError:
                     pass
                 up, = struct.unpack("!d", exact(ctl, 8))
-                if 0 < up < 1e5 and down > 0:
+                if 0 < up < 1e5 and 0 < down < 1e5:
                     row[key] = [down, up]
             rates.append(row)
         stamp = read_stamp(ctl, legacy=True)

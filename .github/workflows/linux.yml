@@ -46,6 +46,7 @@ jobs:
           sudo modprobe sch_netem || true
           sudo bash tests/netns.sh port-sets
           sudo bash tests/netns.sh directions
+          sudo bash tests/netns.sh fou
           sudo bash tests/netns.sh quality
           sudo bash tests/netns.sh mtu
           sudo bash tests/netns.sh backup-split

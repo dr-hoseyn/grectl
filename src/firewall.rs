@@ -100,9 +100,9 @@ pub fn render_path(
     // Apply the kernel route MSS only to translated TCP handshakes.
     for device in &paths {
         for dir in ["iifname", "oifname"] {
-            writeln!(s,"add rule ip {t} guard ct status dnat ct original ip daddr {} {dir} \"{}\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu counter",c.local,device.name)?;
+            writeln!(s,"add rule ip {t} guard ct status dnat ct original ip daddr {} {dir} \"{}\" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu counter",c.ingress(),device.name)?;
         }
-        writeln!(s,"add rule ip {t} guard iifname \"{}\" ct direction reply ct status dnat ct original ip daddr {} meta l4proto udp counter comment \"grectl-udp-reply\"",device.name,c.local)?;
+        writeln!(s,"add rule ip {t} guard iifname \"{}\" ct direction reply ct status dnat ct original ip daddr {} meta l4proto udp counter comment \"grectl-udp-reply\"",device.name,c.ingress())?;
     }
     let mut choices = vec![];
     if let Some((j, pct)) = share {
@@ -122,7 +122,7 @@ pub fn render_path(
             .ok_or_else(|| anyhow::anyhow!("unknown path"))?;
         let name = &path.name;
         let peer = path.peer;
-        let local = c.local;
+        let local = c.ingress();
         for p in ["tcp", "udp"] {
             let all = source_ranges(&mappings, p, false);
             if all.is_empty() {

@@ -30,6 +30,8 @@ install -m 0755 packaging/tune.py "$root/usr/bin/grectl-tune"
 for unit in packaging/*.service packaging/*.timer; do
  sed 's|/usr/local/bin/|/usr/bin/|g' "$unit" > "$root/lib/systemd/system/${unit##*/}"
 done
+# Load optional kernel modules before starting a configured FOU tunnel.
+sed -i '/^ExecStartPre=.*config validate/a ExecStartPre=+/usr/bin/grectl-admin modules /etc/grectl/%i.toml' "$root/lib/systemd/system/grectl@.service"
 install -m 0644 examples/*.toml "$root/usr/share/doc/grectl/"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$out"

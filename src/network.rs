@@ -46,6 +46,56 @@ fn link(name: &str) -> Result<Option<Value>> {
 fn details(l: &Value) -> Value {
     json!({"alias":l["ifalias"],"kind":l["linkinfo"],"mtu":l["mtu"],"ifindex":l["ifindex"],"master":l["master"],"up":l["flags"].as_array().is_some_and(|a|a.iter().any(|v|v=="UP"))})
 }
+fn family(c: &Config) -> &'static str {
+    if c.local.is_ipv6() {
+        "-6"
+    } else {
+        "-4"
+    }
+}
+
+fn fou_present(c: &Config) -> Result<bool> {
+    let Some(port) = c.fou_port else {
+        return Ok(false);
+    };
+    let mut found = false;
+    for row in json(&["-j", family(c), "fou", "show"])? {
+        if row["port"] != port {
+            continue;
+        }
+        ensure!(
+            !found
+                && row["ipproto"] == 47
+                && row["local"] == c.local.to_string()
+                && row["peer"] == c.remote.to_string()
+                && row["peer_port"] == port
+                && row.get("dev").is_none(),
+            "FOU port {port} differs from managed settings, preserving it"
+        );
+        found = true;
+    }
+    Ok(found)
+}
+
+fn fou_update(c: &Config, add: bool) -> Result<()> {
+    let port = c.fou_port.context("missing FOU port")?.to_string();
+    let local = c.local.to_string();
+    let remote = c.remote.to_string();
+    let mut args = vec![
+        family(c),
+        "fou",
+        if add { "add" } else { "del" },
+        "port",
+        &port,
+    ];
+    if add {
+        args.extend(["ipproto", "47"]);
+    }
+    args.extend(["local", &local, "peer", &remote, "peer_port", &port]);
+    ip(&args)?;
+    Ok(())
+}
+
 fn addr(c: &Config) -> Result<bool> {
     let a = json(&["-j", "-4", "addr", "show", "dev", &c.name])?;
     let Some(list) = a.first().and_then(|v| v["addr_info"].as_array()) else {
@@ -190,6 +240,7 @@ pub fn probe(c: &Config, size: Option<u32>) -> Result<f64> {
 #[derive(Default)]
 struct Undo {
     created: bool,
+    fou: bool,
     added: bool,
     mtu: Option<u32>,
     routes: Vec<String>,
@@ -229,6 +280,9 @@ impl Undo {
             if let Some(m) = self.mtu {
                 attempt(ip(&["link", "set", &c.name, "mtu", &m.to_string()]).map(drop))
             }
+        }
+        if self.fou {
+            attempt(fou_update(c, false));
         }
         errors
     }
@@ -315,7 +369,14 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
         || old.as_ref().is_some_and(|s| {
             s.cfg.forward != c.forward || (desired && s.rule_version < 4 || s.share != share)
         });
+    let listener = fou_present(c)?;
+    ensure!(
+        !listener || old.is_some(),
+        "refusing to adopt unowned FOU port"
+    );
+    let need_fou = c.fou_port.is_some() && !listener;
     if !edit
+        && !need_fou
         && have_addr
         && missing.is_empty()
         && old.as_ref().is_some_and(|s| s.mtu == mtu && s.cfg == *c)
@@ -326,6 +387,11 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     let mut u = Undo::default();
     let n = &c.name;
     let result = (|| -> Result<()> {
+        if need_fou {
+            fou_update(c, true)?;
+            u.fou = true;
+            ensure!(fou_present(c)?, "FOU registration failed");
+        }
         if existing.is_none() {
             let local = c.local.to_string();
             let remote = c.remote.to_string();
@@ -355,6 +421,18 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
             }
             if c.key.is_some() {
                 args.extend(["key", &key]);
+            }
+            let port = c.fou_port.unwrap_or_default().to_string();
+            if c.fou_port.is_some() {
+                args.extend([
+                    "encap",
+                    "fou",
+                    "encap-sport",
+                    &port,
+                    "encap-dport",
+                    &port,
+                    "encap-csum",
+                ]);
             }
             ip(&args)?;
             u.created = true;
@@ -556,6 +634,7 @@ fn delete_one(c: &Config, path: &Path, commit: bool) -> Result<()> {
         return Ok(());
     };
     ensure!(s.cfg == *c, "use saved configuration for deletion");
+    let listener = fou_present(c)?;
     let l = link(&c.name)?;
     if let Some(v) = &l {
         verify_link(v, &s)?;
@@ -586,6 +665,9 @@ fn delete_one(c: &Config, path: &Path, commit: bool) -> Result<()> {
     }
     if l.is_some() {
         ip(&["link", "del", &c.name])?;
+    }
+    if listener {
+        fou_update(c, false)?;
     }
     fs::remove_file(path)?;
     Ok(())

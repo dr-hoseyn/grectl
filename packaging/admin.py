@@ -60,9 +60,21 @@ def preflight(path):
             if get("ip", "-4", "-o", "addr", "show", "to", p["inner"] + "/32").strip():
                 raise ValueError("Inner address occupied")
             kind = "ip6gre" if ":" in p["remote"] else "gre"
-            call("ip", "link", "add", dev, "type", kind, "local", p["local"], "remote", p["remote"])
+            args = ["ip", "link", "add", dev, "type", kind, "local", p["local"], "remote", p["remote"]]
+            if p.get("key",conf.get("key")) is not None:
+                args.extend(["key",str(p.get("key",conf.get("key")))])
+            if "fou_port" in p:
+                port = str(p["fou_port"])
+                args.extend(["encap","fou","encap-sport",port,"encap-dport",port,"encap-csum"])
+            call(*args)
+        receiver = None
         try:
             if not existing:
+                if "fou_port" in p:
+                    prefix = ["ip", "-6" if kind=="ip6gre" else "-4", "fou"]
+                    params = ["port",port,"local",p["local"],"peer",p["remote"],"peer_port",port]
+                    call(*prefix,"add",*params,"ipproto","47")
+                    receiver = prefix+["del"]+params
                 call("ip", "addr", "add", p["inner"] + "/32", "dev", dev)
                 call("ip", "link", "set", dev, "up")
                 call("ip", "route", "add", peer + "/32", "dev", dev)
@@ -85,11 +97,15 @@ def preflight(path):
                 name,
                 "GRE peer replied"
                 if ok
-                else "No reply yet. Check peer setup, GRE protocol 47, ICMP and routing.",
+                else "No reply yet. Check peer, ICMP, routing and " + ("FOU UDP " + str(p["fou_port"]) if "fou_port" in p else "GRE protocol 47"),
             )
         finally:
             if not existing:
-                call("ip", "link", "del", dev)
+                try:
+                    call("ip", "link", "del", dev)
+                finally:
+                    if receiver:
+                        call(*receiver)
 
 
 def connection_algorithms(config, lines):
@@ -504,6 +520,14 @@ if __name__ == "__main__":
         sys.exit("Use sudo")
     if sys.argv[1] == "preflight":
         preflight(sys.argv[2])
+    elif sys.argv[1] == "modules":
+        c = tomllib.loads(Path(sys.argv[2]).read_text())
+        paths = [c] + ([c["backup"]] if c.get("backup") else []) + c.get("backups",[])
+        fou = [p for p in paths if p.get("fou_port")]
+        if fou:
+            call("modprobe","fou")
+            if any(":" in p["remote"] for p in fou):
+                call("modprobe","fou6")
     elif sys.argv[1] == "update":
         update(False)
     elif sys.argv[1] == "update-local":

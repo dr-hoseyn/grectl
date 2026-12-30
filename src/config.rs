@@ -13,6 +13,10 @@ pub struct Config {
     pub name: String,
     pub local: IpAddr,
     pub remote: IpAddr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fou_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ingress_ipv4: Option<Ipv4Addr>,
     pub backup: Option<Backup>,
     #[serde(default)]
     pub backups: Vec<Backup>,
@@ -39,8 +43,12 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Backup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<u32>,
     pub local: IpAddr,
     pub remote: IpAddr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fou_port: Option<u16>,
     pub inner: Ipv4Addr,
     pub peer: Ipv4Addr,
 }
@@ -83,52 +91,75 @@ impl Config {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
             "use gre followed by letters, digits or underscores, except gre0 (max 15)"
         );
-        let (IpAddr::V4(l), IpAddr::V4(r)) = (self.local, self.remote) else {
-            anyhow::bail!("primary endpoints must be IPv4")
-        };
-        let mut ips = vec![l, r, self.inner, self.peer];
         ensure!(
             self.backups.is_empty() || self.backup.is_some(),
             "first backup required"
         );
         ensure!(self.backups.len() <= 7, "maximum eight backups");
-        let mut endpoints = vec![(self.local, self.remote)];
-        for b in self.backup.iter().chain(&self.backups) {
-            ips.extend([b.inner, b.peer]);
-        }
-        for b in self.backup.iter().chain(&self.backups) {
-            ensure!(!endpoints.contains(&(b.local, b.remote)), "duplicate path");
-            endpoints.push((b.local, b.remote));
+        ensure!(
+            self.backup.is_none() || self.name.len() <= 13,
+            "leave two characters for backup device"
+        );
+        ensure!(
+            self.local.is_ipv4() || self.forward.is_empty() || self.ingress_ipv4.is_some(),
+            "IPv6 outer transport needs an IPv4 service ingress address"
+        );
+        let paths = self.paths();
+        let mut ips = Vec::new();
+        let mut ports = vec![];
+        for (i, p) in paths.iter().enumerate() {
             ensure!(
-                self.name.len() <= 13,
-                "leave two characters for backup device"
+                p.local.is_ipv4() == p.remote.is_ipv4() && p.local != p.remote,
+                "invalid endpoint pair"
             );
-            ensure!(
-                b.local.is_ipv4() == b.remote.is_ipv4()
-                    && b.local != b.remote
-                    && (b.local, b.remote) != (self.local, self.remote),
-                "need distinct backup path with matching address families"
-            );
-
-            for ip in [b.local, b.remote] {
+            for addr in [p.local, p.remote] {
                 ensure!(
-                    !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast(),
-                    "invalid backup address"
+                    !addr.is_loopback() && !addr.is_unspecified() && !addr.is_multicast(),
+                    "invalid address"
                 );
-                match ip {
-                    IpAddr::V4(v) => ensure!(
-                        v.octets()[0] > 0
-                            && v.octets()[0] < 224
-                            && !ips[2..].contains(&v)
-                            && !self.routes.iter().any(|r| r.contains(&v)),
-                        "invalid backup IPv4"
-                    ),
-                    IpAddr::V6(v) => ensure!(
+                if let IpAddr::V6(v) = addr {
+                    ensure!(
                         !v.is_unicast_link_local() && v.to_ipv4_mapped().is_none(),
                         "routable IPv6 required"
-                    ),
+                    );
+                } else if let IpAddr::V4(v) = addr {
+                    ensure!(
+                        v.octets()[0] > 0
+                            && v.octets()[0] < 224
+                            && !self.routes.iter().any(|r| r.contains(&v))
+                            && paths.iter().all(|q| q.inner != v && q.peer != v),
+                        "invalid outer IPv4"
+                    );
                 }
             }
+            ensure!(
+                !paths[..i]
+                    .iter()
+                    .any(|q| (q.local, q.remote, q.key.unwrap_or(0))
+                        == (p.local, p.remote, p.key.unwrap_or(0))),
+                "duplicate path needs a distinct GRE key"
+            );
+            if let Some(port) = p.fou_port {
+                ensure!(
+                    port > 0 && !ports.contains(&port),
+                    "invalid or duplicate FOU port"
+                );
+                ports.push(port);
+            }
+            ips.extend([p.inner, p.peer]);
+        }
+        if let Some(ip) = self.ingress_ipv4 {
+            ensure!(
+                self.local.is_ipv6() && !self.forward.is_empty(),
+                "ingress_ipv4 only applies to IPv6 ingress"
+            );
+            ips.push(ip);
+        }
+        for m in self.mappings()? {
+            ensure!(
+                m.proto != "udp" || !ports.iter().any(|port| (m.start..=m.end).contains(port)),
+                "forwarded UDP range overlaps FOU"
+            );
         }
         for (i, a) in ips.iter().enumerate() {
             ensure!(
@@ -154,8 +185,10 @@ impl Config {
             ensure!((576..=65511).contains(&m), "invalid mtu")
         }
         ensure!(self.udp_echo_port != Some(0), "invalid UDP echo port");
-        self.mappings()?;
         Ok(())
+    }
+    pub fn ingress(&self) -> IpAddr {
+        self.ingress_ipv4.map(IpAddr::V4).unwrap_or(self.local)
     }
     pub fn secondary(&self) -> Option<Self> {
         self.alternates().into_iter().next()
@@ -188,7 +221,9 @@ impl Config {
                 routes: vec![],
                 management_ports: self.management_ports.clone(),
                 mtu: self.mtu,
-                key: self.key,
+                key: b.key.or(self.key),
+                fou_port: b.fou_port,
+                ingress_ipv4: None,
                 ttl: self.ttl,
                 tos: self.tos,
                 interval: self.interval,
@@ -203,6 +238,7 @@ impl Config {
         let max = underlay
             .min(65535)
             .saturating_sub(if self.local.is_ipv6() { 44 } else { 24 })
+            .saturating_sub(if self.fou_port.is_some() { 8 } else { 0 })
             .saturating_sub(if self.key.is_some() { 4 } else { 0 });
         let m = self.mtu.unwrap_or(max);
         ensure!(
@@ -276,6 +312,8 @@ mod tests {
     fn backup_validation() {
         let mut c = sample();
         c.backup = Some(Backup {
+            key: None,
+            fou_port: None,
             local: "2001:db8::1".parse().unwrap(),
             remote: "2001:db8::2".parse().unwrap(),
             inner: "10.77.1.1".parse().unwrap(),
@@ -291,6 +329,22 @@ mod tests {
         c.validate().unwrap();
         c.backup.as_mut().unwrap().inner = c.inner;
         assert!(c.validate().is_err());
+    }
+    #[test]
+    fn fou_budget_and_collisions() {
+        let mut c = sample();
+        c.fou_port = Some(4754);
+        c.validate().unwrap();
+        assert_eq!(c.effective_mtu(1500).unwrap(), 1468);
+        c.fou_port = Some(8080);
+        assert!(c.validate().is_err());
+        c.fou_port = Some(4754);
+        c.local = "2001:db8::1".parse().unwrap();
+        c.remote = "2001:db8::2".parse().unwrap();
+        assert!(c.validate().is_err());
+        c.ingress_ipv4 = Some("192.0.2.1".parse().unwrap());
+        c.validate().unwrap();
+        assert_eq!(c.effective_mtu(1500).unwrap(), 1448);
     }
     #[test]
     fn invalid_ports() {

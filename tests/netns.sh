@@ -37,6 +37,10 @@ if [[ ${1:-} == directions ]]; then
   source tests/directions.sh
   exit 0
 fi
+if [[ ${1:-} == fou ]]; then
+  source tests/fou.sh
+  exit 0
+fi
 if [[ ${1:-} == load ]]; then
   source tests/load.sh
   exit 0

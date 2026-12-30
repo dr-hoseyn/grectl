@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 spec = importlib.util.spec_from_file_location("cal", "packaging/calibrate.py")
 cal = importlib.util.module_from_spec(spec)
@@ -26,6 +26,48 @@ class TestCalibration(unittest.TestCase):
         fake = patch.object(cal, "identity", return_value=self.identity)
         self.identify = fake.start()
         self.addCleanup(fake.stop)
+
+    def receive(self, events):
+        current = 0.
+        sock = Mock()
+        stream = iter(events)
+        def read(buf, limit):
+            nonlocal current
+            delay, n = next(stream)
+            current += delay
+            if n is None:
+                raise cal.socket.timeout
+            self.assertLessEqual(n, limit)
+            return n
+        sock.recv_into.side_effect = read
+        with patch.object(cal, "clock", side_effect=lambda: current):
+            result = cal.receive(sock)
+        sock.settimeout.assert_called_with(3)
+        return result
+
+    def test_reverse_turnaround_excluded(self):
+        for delay in (0, .1, .6):
+            for chunk in (1, 4096, 65536):
+                events = [(delay,chunk)] + [(.05,50000)] * 10 + [(.2,0)]
+                self.assertEqual(self.receive(events), 8.)
+
+    def test_incomplete_measurements(self):
+        for events in [[(0.,0)], [(.1,65536),(.01,0)], [(0.,1),(.4,100),(.1,0)],
+                       [(0.,1),(.1,65536),(.1,0)], [(0.,10),(.3,50000),(1.2,None)],
+                       [(0.,1),(.5,50000),(1.1,50000)]]:
+            self.assertEqual(self.receive(events), 0.)
+
+    def test_byte_cap_and_minimum_interval(self):
+        self.assertEqual(self.receive([(0.,65536)]*64),
+                         round((cal.LIMIT-65536)*8e-6/.001,4))
+        self.assertEqual(self.receive([(.01,65536)]*64), 52.4288)
+
+    def test_closed_send_socket(self):
+        sock = Mock()
+        sock.send.return_value = 0
+        with self.assertRaises(OSError):
+            cal.send(sock)
+        sock.send.assert_called_once()
 
     def test_health(self):
         self.assertTrue(cal.ready(self.h, 130))

@@ -24,7 +24,7 @@ impl History {
         if self.hours.is_empty() {
             let endpoints = paths
                 .iter()
-                .map(|p| format!("{}-{}", p.local, p.remote))
+                .map(|p| format!("{}-{}-{:?}-{:?}", p.local, p.remote, p.fou_port, p.key))
                 .collect::<Vec<_>>();
             let old: Self = std::fs::read(&file)
                 .ok()

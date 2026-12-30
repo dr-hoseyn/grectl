@@ -635,6 +635,11 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
         }
         println!("    PATH             RX Mb/s  TX Mb/s   RTT ms  JITTER    LOSS    MTU    DROPS");
         for (i, p) in paths.iter().enumerate() {
+            if let Some(port) = p.fou_port {
+                println!("Path {i} GRE over FOU UDP {port}");
+            } else {
+                println!("Path {i} native GRE");
+            }
             let Some(v) = counters(p) else {
                 prev[i] = None;
                 println!("   {:15} counters unavailable", p.name);
