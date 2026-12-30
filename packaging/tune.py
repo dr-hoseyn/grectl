@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import tempfile
+from typing import NamedTuple
 import re
 
 ROOT = Path("/var/lib/grectl")
@@ -135,11 +136,13 @@ def queues():
             continue
 
 
-def transmit_targets(state, cpus, base=DEV):
+def transmit_targets(state, cpus, base=DEV, senders=None):
     targets = {}
     if len(cpus) < 2:
         return targets
     for name in ("gre1", "gre1_b", *(f"gre1_{i}" for i in range(2, 9))):
+        if senders is not None and name not in senders:
+            continue
         dev = base / name
         try:
             if read(dev / "ifalias") != "grectl:" + name:
@@ -161,25 +164,40 @@ def transmit_targets(state, cpus, base=DEV):
     return targets
 
 
-def queue_sample(rec, counters, tx, size, now):
-    # Keep the original three counters intact for upgrades and downgrades.
+class Traffic(NamedTuple):
+    busy: bool = False
+    rate: float = 0
+    drops: float = 0
+
+
+def queue_sample(rec, counters, tx, sizes, now):
+    # Preserve the three old counters and total bytes for downgrade.
     prev = rec.get("counts", counters)
     old_tx = rec.get("tx_packets", tx)
-    old_size = rec.get("bytes", size)
+    old_sizes = rec.get("direction_bytes")
     seconds = now - rec.get("at", now)
-    rec.update(counts=counters, tx_packets=tx, at=now, bytes=size)
+    rec.update(counts=counters, tx_packets=tx, at=now, bytes=sum(sizes), direction_bytes=sizes)
     if (
         not 0 < seconds <= 900
         or len(prev) != 3
+        or not old_sizes or len(old_sizes) != 2
         or any(a > b for a, b in zip(prev, counters))
         or tx < old_tx
-        or size < old_size
+        or any(a > b for a, b in zip(old_sizes, sizes))
     ):
-        return False, 0, 0
+        return {"rx": Traffic(), "tx": Traffic()}
     rx, rx_drops, tx_drops = (b - a for a, b in zip(prev, counters))
-    drops = rx_drops + tx_drops
-    busy = max(rx, tx - old_tx) >= 20000 * seconds or drops >= 10
-    return busy, (size - old_size) / seconds, drops / seconds
+    total = rx_drops + tx_drops
+
+    def sample(i, packets, drops):
+        busy = packets >= 20000 * seconds or (total >= 10 and drops > 0)
+        return Traffic(busy, (sizes[i] - old_sizes[i]) / seconds, drops / seconds)
+
+    return {"rx": sample(0, rx, rx_drops), "tx": sample(1, tx - old_tx, tx_drops)}
+
+
+def direction(key):
+    return "rx" if key in ("gro", "rps") else "tx"
 
 
 def features(name):
@@ -286,15 +304,16 @@ def feedback():
         return loads, False
 
 
-def queue_trial(rec, desired, values, rate, drops, now):
+def queue_trial(rec, desired, values, traffic, now):
     """Test one change under sustained demand. Prefer rollback on weak evidence."""
     trial = rec.pop("trial", None)
     if trial:
         key, before, previous, baseline, lost, started = trial
         if key in rec["owned"] and values.get(key) == rec["owned"][key][1]:
+            _, rate, drops = traffic[direction(key)]
             gain = rate >= baseline * 1.05 and drops <= lost
             safer = lost > 0 and drops < lost and rate >= baseline * 0.95
-            if key in desired and now - started <= 150 and (gain or safer):
+            if key in desired and 0 < now - started <= 150 and (gain or safer):
                 rec["action"] = "kept " + key
             else:
                 rec["action"] = "reverted " + key
@@ -318,7 +337,8 @@ def queue_trial(rec, desired, values, rate, drops, now):
             continue
         if "rollback" in rec and rec["rollback"][0] == k:
             continue
-        if trial or "rollback" in rec or pending or rate <= 0:
+        busy, rate, drops = traffic[direction(k)]
+        if trial or "rollback" in rec or pending or not busy or rate <= 0:
             if k in rec["owned"]:
                 desired[k] = values[k]
             else:
@@ -349,13 +369,18 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                 rec = {"index": idx, "owned": {}, "manual": [], "boot": boot}
             active[name] = rec
             tx = int(read(dev / "statistics" / "tx_packets"))
-            size = sum(int(read(dev / "statistics" / k)) for k in ("rx_bytes", "tx_bytes"))
-            busy, rate, lost = queue_sample(rec, counters, tx, size, now)
-            rec["quiet"] = 0 if busy else rec.get("quiet", 0) + 1
-            high = profile == "throughput" or (
-                profile == "auto" and rec["quiet"] < 2 and (busy or rec.get("busy", False))
-            )
-            rec["busy"] = high
+            sizes = [int(read(dev / "statistics" / k)) for k in ("rx_bytes", "tx_bytes")]
+            traffic = queue_sample(rec, counters, tx, sizes, now)
+            busy = {d for d, sample in traffic.items() if sample.busy}
+            # Hold each direction independently for one quiet interval.
+            high = set()
+            if profile == "throughput":
+                high = {"rx", "tx"}
+            elif profile == "auto":
+                high = busy.union(rec.get("last_pressure", []))
+            rec["last_pressure"] = sorted(busy)
+            rec["directions"] = sorted(high)
+            rec["busy"] = bool(high)
             vals = features(name)
             vals["txqueuelen"] = read(dev / "tx_queue_len")
             desired = {}
@@ -365,13 +390,14 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                     desired["rps"] = normalized(queue, mask(cpus))
                 if vals["txqueuelen"] == "1000" or "txqueuelen" in rec["owned"]:
                     desired["txqueuelen"] = "2048" if capacity >= 4 else "1500"
+            desired = {k: v for k, v in desired.items() if direction(k) in high}
             vals["rps"] = normalized(queue, read(queue))
             pending = None
             if profile == "auto" and not restoring:
-                pending = queue_trial(rec, desired, vals, rate, lost, now)
+                pending = queue_trial(rec, desired, vals, traffic, now)
             else:
                 rec.pop("trial", None)
-            print(name, "pressure", busy, "features", vals)
+            print(name, "pressure", sorted(busy), "active", sorted(high), "features", vals)
             for k, value in vals.items():
                 owned = rec["owned"].get(k)
                 if owned and value != owned[1]:
@@ -422,7 +448,7 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
     save(path, active)
     if restoring and not any(r["owned"] for r in active.values()):
         path.unlink(missing_ok=True)
-    return any(r.get("busy") for r in active.values())
+    return {name: r["directions"] for name, r in active.items() if r.get("directions")}
 
 
 def current_boot(state, boot):
@@ -605,8 +631,8 @@ def apply(profile, bbr, state, boot, refresh=False):
     cpus, capacity, ram = report["allowed_cpus"], report["cpu_budget"], report["effective_ram_mib"]
     cap = limits(profile, capacity, ram)
     loads, udp_pressure = feedback() if profile == "auto" else ({}, False)
-    busy = hardware(profile, steer(cpus, loads), capacity, ram)
-    if busy and profile == "auto" and cap and ram >= 4096 and capacity >= 4:
+    active = hardware(profile, steer(cpus, loads), capacity, ram)
+    if active and profile == "auto" and cap and ram >= 4096 and capacity >= 4:
         cap = max(cap, min(cap + 8, ram // 256, 40))
     print(
         "profile",
@@ -623,8 +649,9 @@ def apply(profile, bbr, state, boot, refresh=False):
     desired = conntrack_target(state, ram) if profile == "auto" else {}
     if profile == "auto":
         desired.update(udp_limits(state, ram, udp_pressure))
-    if capacity >= 2 and ram >= 2048 and (profile == "throughput" or (profile == "auto" and busy)):
-        desired.update(transmit_targets(state, steer(cpus, loads)))
+    if capacity >= 2 and ram >= 2048 and (profile == "throughput" or (profile == "auto" and active)):
+        senders = None if profile == "throughput" else {n for n, dirs in active.items() if "tx" in dirs}
+        desired.update(transmit_targets(state, steer(cpus, loads), senders=senders))
     if refresh:
         if str(CC) in state:
             desired[str(CC)] = state[str(CC)]["set"]

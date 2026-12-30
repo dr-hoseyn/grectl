@@ -29,6 +29,7 @@ class Tests(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_text("0")
             self.assertEqual(list(t.transmit_targets({}, list(range(4)), base).values()), ["00000005","0000000a"])
+            self.assertEqual(t.transmit_targets({}, list(range(4)), base, {"gre1_b"}), {})
             path.write_text("1")
             self.assertEqual(t.transmit_targets({}, list(range(4)), base), {})
 
@@ -36,10 +37,10 @@ class Tests(unittest.TestCase):
         for rate, action in [(80, "reverted gro"), (110, "kept gro")]:
             rec = {"manual": [], "owned": {}}
             desired = {"gro": "on", "gso": "on"}
-            rec["trial"] = t.queue_trial(rec, desired, {"gro":"off","gso":"off"}, 100, 0, 0)
+            rec["trial"] = t.queue_trial(rec, desired, {"gro":"off","gso":"off"}, {"rx": t.Traffic(True, 100), "tx": t.Traffic(True, 100)}, 0)
             self.assertEqual(desired, {"gro":"on"})
             rec["owned"]["gro"] = ["off","on"]
-            t.queue_trial(rec, desired, {"gro":"on"}, rate, 0, 60)
+            t.queue_trial(rec, desired, {"gro":"on"}, {"rx": t.Traffic(True, rate), "tx": t.Traffic(True, 9999)}, 60)
             self.assertEqual(rec["action"], action)
             self.assertEqual("gro" in desired, rate == 110)
 
@@ -60,20 +61,26 @@ class Tests(unittest.TestCase):
             self.assertEqual(t.conntrack_target({}, 8192, base), {})
 
     def test_pressure(self):
-        for rx, tx, drops, busy in [
-            (6000000, 0, 0, True), (0, 6000000, 0, True),
-            (3000000, 3000000, 0, False), (1, 1, 10, True), (1, 1, 9, False)
+        for rx, tx, drops, expected in [
+            (6000000, 0, 0, {"rx"}), (0, 6000000, 0, {"tx"}),
+            (3000000, 3000000, 0, set()), (1, 1, 10, {"rx", "tx"}), (1, 1, 9, set())
         ]:
             rec = {}
-            self.assertEqual(t.queue_sample(rec, [0, 0, 0], 0, 0, 0), (False, 0, 0))
-            result = t.queue_sample(rec, [rx, 1 if drops else 0, max(0, drops-1)], tx, 30000, 300)
-            self.assertEqual(result, (busy, 100, drops/300))
+            t.queue_sample(rec, [0, 0, 0], 0, [0, 0], 0)
+            result = t.queue_sample(rec, [rx, int(bool(drops)), max(0, drops-1)], tx, [30000, 60000], 300)
+            self.assertEqual({d for d, v in result.items() if v.busy}, expected)
+            self.assertEqual(result["rx"].rate, 100)
+            self.assertEqual(result["tx"].rate, 200)
+            self.assertAlmostEqual(sum(v.drops for v in result.values()), drops/300)
 
     def test_queue_upgrade(self):
         rec = dict(at=0, counts=[1, 2, 3], bytes=10)
-        self.assertEqual(t.queue_sample(rec, [1, 2, 3], 10**10, 70, 60), (False, 1, 0))
+        result = t.queue_sample(rec, [1, 2, 3], 10**10, [60, 10], 60)
+        self.assertEqual(result, {"rx": t.Traffic(), "tx": t.Traffic()})
         self.assertEqual(rec["counts"], [1, 2, 3])
-        self.assertEqual(t.queue_sample(rec, [1, 2, 3], 10**10+1200000, 130, 120), (True, 1, 0))
+        self.assertEqual(rec["bytes"], 70)
+        result = t.queue_sample(rec, [1, 2, 3], 10**10+1200000, [60, 70], 120)
+        self.assertEqual(result["tx"], t.Traffic(True, 1, 0))
 
     def test_queue_reset(self):
         for counters, tx, size, now in [
@@ -81,9 +88,19 @@ class Tests(unittest.TestCase):
             ([2, 12, 12], 0, 100, 60), ([2, 12, 12], 100, 0, 60),
             ([2, 12, 12], 100, 100, 901), ([2, 12, 12], 100, 100, 0)
         ]:
-            rec = dict(at=0, counts=[1, 1, 1], bytes=10, tx_packets=1)
-            self.assertEqual(t.queue_sample(rec, counters, tx, size, now), (False, 0, 0))
-            self.assertEqual(t.queue_sample(rec, counters, tx+1200000, size+60, now+60), (True, 1, 0))
+            rec = dict(at=0, counts=[1, 1, 1], direction_bytes=[5, 5], tx_packets=1)
+            result = t.queue_sample(rec, counters, tx, [size, 5000], now)
+            self.assertEqual(result, {"rx": t.Traffic(), "tx": t.Traffic()})
+            result = t.queue_sample(rec, counters, tx+1200000, [size, 5060], now+60)
+            self.assertEqual(result["tx"], t.Traffic(True, 1, 0))
+
+    def test_sender_trial_uses_only_sender_evidence(self):
+        for tx, expected in [(80, "reverted"), (110, "kept")]:
+            rec = {"manual": [], "owned": {"gso": ["off", "on"]},
+                   "trial": ["gso", "off", None, 100, 0, 0]}
+            traffic = {"rx": t.Traffic(True, 10000, 100), "tx": t.Traffic(True, tx)}
+            t.queue_trial(rec, {"gso": "on"}, {"gso": "on"}, traffic, 60)
+            self.assertEqual(rec["action"], expected + " gso")
 
     def test_sender_trial_and_rollback(self):
         with tempfile.TemporaryDirectory() as d:
@@ -109,19 +126,25 @@ class Tests(unittest.TestCase):
             def read(path):
                 return "boot" if path.name == "boot_id" else original(path)
 
+            def change(args, **kwargs):
+                self.assertEqual(args[:-1], ["ip", "link", "set", "dev", "gre1", "txqueuelen"])
+                (dev / "tx_queue_len").write_text(args[-1])
+
             with patch.object(t, "DEV", base), patch.object(t, "ROOT", base), \
                  patch.object(t, "read", read), patch.object(t, "features", return_value={}), \
                  patch.object(t.time, "monotonic", side_effect=[0, 60, 120, 180, 240]), \
-                 patch.object(t.subprocess, "run") as run:
+                 patch.object(t.subprocess, "run", side_effect=change) as run:
                 self.assertFalse(sample(0))
-                self.assertTrue(sample(1200000))
-                self.assertEqual(int(queue.read_text(), 16), 9)
+                self.assertEqual(sample(1200000), {"gre1": ["tx"]})
+                self.assertEqual(int(queue.read_text(), 16), 0)
+                self.assertEqual((dev / "tx_queue_len").read_text(), "1500")
                 self.assertTrue(sample(2400000))
                 self.assertEqual(int(queue.read_text(), 16), 0)
-                self.assertIn("reverted rps", (base / "queues.state").read_text())
+                self.assertEqual((dev / "tx_queue_len").read_text(), "1000")
+                self.assertIn("reverted txqueuelen", (base / "queues.state").read_text())
                 self.assertTrue(sample(2400000))
                 self.assertFalse(sample(2400000))
-                run.assert_not_called()
+                self.assertEqual(run.call_count, 2)
 
     def test_udp(self):
         with tempfile.TemporaryDirectory() as d:
