@@ -15,7 +15,7 @@ ip -n installtest addr add 192.0.2.1/24 dev wan
 ip -n installtest addr add 2001:db8:20::1/64 dev wan nodad
 mkdir "$drop"
 printf '[Service]\nNetworkNamespacePath=/run/netns/installtest\n' > "$drop/network.conf"
-deb=grectl_0.8.0_amd64.deb
+deb=grectl_0.8.1_amd64.deb
 (cd target && sha256sum --strict -c "$deb.sha256")
 cp "target/$deb" "$tmp/bad.deb"
 printf 'x' >> "$tmp/bad.deb"
@@ -45,7 +45,7 @@ PY
    test ! -f /etc/grectl/gre1.toml
  fi
  systemd-analyze verify grectl@gre1.service grectl-refresh.timer grectl-performance.service
- args=("$side" --peer 192.0.2.2)
+ args=("$side" --peer 192.0.2.2 --fou-rate-mbps 40)
  if [[ $side == iran ]]; then
    args+=(--mode auto --ports tcp:443:8443,both:8080)
  else
@@ -94,6 +94,10 @@ PY
  if run_setup "$side" --peer 192.0.2.3 --ports tcp:8080; then exit 1; fi
  systemctl is-active "$unit"
  ip -n installtest link show gre1_b
+ paced=gre1
+ if [[ $side == iran ]]; then paced=gre1_b; fi
+ ip netns exec installtest tc qdisc show dev "$paced" |grep -E 'tbf .*rate 40Mbit'
+ echo "PACING_PASS $side"
  test -s /var/lib/grectl/gre1.health
  cmp "$tmp/preview" /etc/grectl/gre1.toml
  run_setup remove --restore-forwarding

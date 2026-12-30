@@ -16,6 +16,8 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fou_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub fou_rate_mbps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ingress_ipv4: Option<Ipv4Addr>,
     pub backup: Option<Backup>,
     #[serde(default)]
@@ -49,6 +51,8 @@ pub struct Backup {
     pub remote: IpAddr,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fou_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fou_rate_mbps: Option<u32>,
     pub inner: Ipv4Addr,
     pub peer: Ipv4Addr,
 }
@@ -139,6 +143,12 @@ impl Config {
                         == (p.local, p.remote, p.key.unwrap_or(0))),
                 "duplicate path needs a distinct GRE key"
             );
+            if let Some(rate) = p.fou_rate_mbps {
+                ensure!(
+                    p.fou_port.is_some() && (1..=10000).contains(&rate),
+                    "FOU pacing requires FOU and 1..10000 Mbit/s"
+                );
+            }
             if let Some(port) = p.fou_port {
                 ensure!(
                     port > 0 && !ports.contains(&port),
@@ -223,6 +233,7 @@ impl Config {
                 mtu: self.mtu,
                 key: b.key.or(self.key),
                 fou_port: b.fou_port,
+                fou_rate_mbps: b.fou_rate_mbps,
                 ingress_ipv4: None,
                 ttl: self.ttl,
                 tos: self.tos,
@@ -314,6 +325,7 @@ mod tests {
         c.backup = Some(Backup {
             key: None,
             fou_port: None,
+            fou_rate_mbps: None,
             local: "2001:db8::1".parse().unwrap(),
             remote: "2001:db8::2".parse().unwrap(),
             inner: "10.77.1.1".parse().unwrap(),
@@ -329,6 +341,18 @@ mod tests {
         c.validate().unwrap();
         c.backup.as_mut().unwrap().inner = c.inner;
         assert!(c.validate().is_err());
+    }
+    #[test]
+    fn fou_pacing_bounds() {
+        let mut c = sample();
+        c.fou_rate_mbps = Some(40);
+        assert!(c.validate().is_err());
+        c.fou_port = Some(4754);
+        c.validate().unwrap();
+        for rate in [0, 10001] {
+            c.fou_rate_mbps = Some(rate);
+            assert!(c.validate().is_err());
+        }
     }
     #[test]
     fn fou_budget_and_collisions() {

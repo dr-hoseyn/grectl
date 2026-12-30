@@ -442,6 +442,29 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
             ip(&["link", "set", n, "mtu", &mtu.to_string(), "up"])?;
             u.mtu = old.as_ref().map(|s| s.mtu);
         }
+        // Only shape a newly created device. Never replace a custom queue.
+        if let (true, Some(rate)) = (u.created, c.fou_rate_mbps) {
+            let burst = 1514.max(mtu + 50);
+            run(
+                "tc",
+                &[
+                    "qdisc",
+                    "add",
+                    "dev",
+                    n,
+                    "root",
+                    "tbf",
+                    "rate",
+                    &format!("{rate}mbit"),
+                    "burst",
+                    &burst.to_string(),
+                    "latency",
+                    "100ms",
+                ],
+                None,
+            )
+            .context("install FOU pacing (sch_tbf)")?;
+        }
         if !have_addr {
             ip(&[
                 "addr",
