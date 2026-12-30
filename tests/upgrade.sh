@@ -7,9 +7,9 @@ unit=grectl@gre1.service
 drop=/run/systemd/system/$unit.d
 test ! -e "$drop"
 old="$tmp/old.deb"
-new="$PWD/target/grectl_0.7.4_amd64.deb"
-curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.3/grectl_0.7.3_amd64.deb -o "$old"
-echo 'de8a6e960acf810ace841aa9eb3b321347308d6641869eacbb16821e62c2a357  '"$old" | sha256sum -c -
+new="$PWD/target/grectl_0.7.5_amd64.deb"
+curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.4/grectl_0.7.4_amd64.deb -o "$old"
+echo '8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13  '"$old" | sha256sum -c -
 trap 'systemctl stop "$unit" || true; ip netns del upgradetest || true; ip netns del upgradepeer || true; rm -rf -- "$tmp"' EXIT
 ip netns add upgradetest
 ip netns add upgradepeer
@@ -24,6 +24,7 @@ ip -n upgradepeer link set grepeer up
 mkdir "$drop"
 printf '[Service]\nNetworkNamespacePath=/run/netns/upgradetest\n' > "$drop/network.conf"
 apt-get install -y --no-install-recommends "$old"
+install -m 755 /usr/bin/grectl "$PWD/target/grectl-previous"
 systemctl daemon-reload
 ip netns exec upgradetest grectl-setup foreign --peer 192.0.2.2 --no-bbr --profile balanced
 grectl health
@@ -35,7 +36,7 @@ import runpy,sys
 admin=runpy.run_path(sys.argv[1])
 real=admin["verify_service"]
 def fail_new(version,prior):
-    if version=="0.7.4":
+    if version=="0.7.5":
         assert admin["get"]("grectl","--version").strip()==version
         raise RuntimeError("deliberate health failure")
     real(version,prior)
@@ -47,11 +48,11 @@ except RuntimeError as err:
 else:
     raise Exception("expected rollback")
 PY
-test "$(grectl --version)" = 0.7.3
+test "$(grectl --version)" = 0.7.4
 grectl health
 echo DOWNGRADE_PASS
 python3 -I "$helper" update-local "$new" "$old"
-test "$(grectl --version)" = 0.7.4
+test "$(grectl --version)" = 0.7.5
 grectl health
 cmp /etc/grectl/gre1.toml /var/lib/grectl/upgrade/gre1.toml
 echo UPGRADE_PASS

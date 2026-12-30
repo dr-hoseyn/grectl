@@ -426,12 +426,34 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
     }
     Ok(true)
 }
-pub fn adjust_mtu(c: &Config, path: &Path, mtu: u32, learned: bool) -> Result<()> {
+pub enum MtuUpdate<'a> {
+    Retry,
+    Rollback,
+    Learn(&'a Value, u32),
+}
+pub fn adjust_mtu(c: &Config, path: &Path, mtu: u32, update: MtuUpdate<'_>) -> Result<()> {
     let mut s = state(path)?.context("missing MTU owner")?;
+    let ceiling = c.effective_mtu(underlay(c)?.1)?;
     ensure!(
-        s.cfg == *c && c.mtu.is_none() && (576..=c.effective_mtu(underlay(c)?.1)?).contains(&mtu),
+        s.cfg == *c && c.mtu.is_none() && (576..=ceiling).contains(&mtu),
         "invalid adaptive MTU"
     );
+    let learned = match update {
+        MtuUpdate::Retry => false,
+        MtuUpdate::Rollback => true,
+        MtuUpdate::Learn(snapshot, original_ceiling) => {
+            ensure!(
+                s.snapshot == *snapshot
+                    && snapshot["mtu"] == s.mtu
+                    && mtu < s.mtu
+                    && ceiling == original_ceiling,
+                "stale MTU search"
+            );
+            ensure!(addr(c)?, "missing peer address");
+            check_peer(c)?;
+            true
+        }
+    };
     verify_link(&link(&c.name)?.context("link missing")?, &s)?;
     let old = s.mtu;
     ip(&["link", "set", &c.name, "mtu", &mtu.to_string()])?;

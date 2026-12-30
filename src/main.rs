@@ -139,13 +139,31 @@ impl PathMonitor {
             &h.quality[i],
             results[i].is_none() || !h.warnings.is_empty(),
         );
-        let slot = (h.attempts as usize - 1) % paths.len();
-        let selected = &paths[slot];
-        if let Err(e) =
-            self.discovery[slot].check(selected, &file(selected, "json"), results[slot].is_some())
-        {
-            event("mtu_probe_error", &e.to_string())
+        // Admit at most one discovery action per cycle. Rotate through due
+        // paths and keep checking reachability while a search is pending.
+        if c.mtu.is_none() {
+            let first = (h.attempts as usize - 1) % paths.len();
+            let mut slot = None;
+            for k in 0..paths.len() {
+                let j = (first + k) % paths.len();
+                if self.discovery[j].due(results[j].is_some()) && slot.is_none() {
+                    slot = Some(j);
+                }
+            }
+            if let Some(j) = slot {
+                let selected = &paths[j];
+                if let Err(e) = self.discovery[j].check(selected, &file(selected, "json")) {
+                    event("mtu_probe_error", &e.to_string())
+                }
+            }
+            if self.discovery.iter().any(mtu::Discovery::urgent) {
+                h.cadence_seconds = 1;
+            }
         }
+        h.mtu_searching = self.discovery[..paths.len()]
+            .iter()
+            .map(mtu::Discovery::searching)
+            .collect();
         self.sampler.capture(paths, h);
         h.profile.alerts.extend(h.adaptive.survey.alerts(i));
         for k in capacity::conflicts(&h.adaptive.survey, &h.adaptive.observed) {
@@ -311,6 +329,8 @@ fn daemon(c: Config, cfg: &Path, path: &Path) -> Result<()> {
         if h.error.is_some() {
             h.checked = now();
             h.latency_ms = None;
+            monitor.discovery = Default::default();
+            h.mtu_searching.fill(false);
             h.state = "conflict_or_error".into()
         } else {
             if let Err(e) = monitor.tick(&paths, path, &mut h) {
@@ -406,7 +426,7 @@ fn execute() -> Result<()> {
         "history" => adaptive::read_history(&c)?,
         "profile" => {
             let h: Health = serde_json::from_slice(&fs::read(file(&c, "health"))?)?;
-            json!({"active":h.active,"path_errors":h.path_errors,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"adaptive":h.adaptive,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
+            json!({"active":h.active,"path_errors":h.path_errors,"mtu":h.mtu,"mtu_searching":h.mtu_searching,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"adaptive":h.adaptive,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
         }
         "config validate" => json!({"valid":true,"tunnel":c.name,"mappings":c.mappings()?.len()}),
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),

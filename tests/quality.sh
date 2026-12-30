@@ -8,7 +8,7 @@ table ip test {
  chain check {
   type filter hook input priority 0; policy accept;
   iifname "gre1" ip protocol icmp ip length > 1410 drop
-  iifname "gre1" tcp flags syn tcp option maxseg size <= 1360 counter
+  iifname "gre1" tcp flags syn tcp option maxseg size <= 1368 counter
  }
 }
 EOF
@@ -17,10 +17,10 @@ sleep 1
 ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
 for i in {1..15}; do
- if ip -n "$a" link show gre1 | grep -q 'mtu 1400 '; then break; fi
+ if ip -n "$a" link show gre1 | grep -q 'mtu 1408 '; then break; fi
  sleep 1
 done
-ip -n "$a" link show gre1 | grep 'mtu 1400 '
+ip -n "$a" link show gre1 | grep 'mtu 1408 '
 ip netns exec "$u" python3 - <<'PY'
 import concurrent.futures, socket
 def request(i):
@@ -53,5 +53,5 @@ A metrics
 kill -TERM "$pid"
 wait "$pid"
 A apply
-ip -n "$a" link show gre1 | grep 'mtu 1400 '
+ip -n "$a" link show gre1 | grep 'mtu 1408 '
 echo QUALITY_PASS

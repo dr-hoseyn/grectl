@@ -26,6 +26,7 @@ pub struct Health {
     pub audits: u64,
     pub netlink: bool,
     pub mtu: Vec<Option<u64>>,
+    pub mtu_searching: Vec<bool>,
     pub using_backup: bool,
     pub primary_rtt: Option<f64>,
     pub backup_rtt: Option<f64>,
@@ -108,6 +109,13 @@ impl Health {
             "grectl_capacity_weighting_available {}\n",
             u8::from(crate::capacity::usable(&self.adaptive))
         ));
+        for (i, searching) in self.mtu_searching.iter().enumerate() {
+            s.push_str(&format!(
+                "grectl_path_mtu_searching{{path=\"{}\"}} {}\n",
+                path_label(i),
+                u8::from(*searching)
+            ));
+        }
         for (i, err) in self.path_errors.iter().enumerate() {
             s.push_str(&format!(
                 "grectl_path_blocked{{path=\"{}\"}} {}\n",
