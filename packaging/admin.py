@@ -347,6 +347,29 @@ def manage(choice):
             "--peer",
             s["remote"],
         ]
+        first = s["backup"] or {}
+        paired = (
+            not s.get("fou_port")
+            and first.get("fou_port")
+            and all(first[k] == s[k] for k in ("local", "remote"))
+        )
+        mode = "auto" if paired else "fou" if s.get("fou_port") else "gre"
+        args += ["--mode", mode]
+        if s.get("ingress_ipv4"):
+            args += ["--ingress-ipv4", s["ingress_ipv4"]]
+        extra = s["backups"] if paired else [first, *s["backups"]]
+        port = next(
+            (x["fou_port"] for x in (s, first, *extra) if x.get("fou_port")), None
+        )
+        if port:
+            args += ["--fou-port", str(port)]
+        if peers != "NONE" and extra and extra[0]:
+            kinds = {"fou" if x.get("fou_port") else "gre" for x in extra}
+            if len(kinds) != 1:
+                raise ValueError(
+                    "Edit mixed backup transports in the configuration file"
+                )
+            args += ["--backup-mode", kinds.pop()]
         if s["forward"]:
             args += ["--ports", "tcp:47153", "--ssh-port", "22"]
         if peers != "NONE":

@@ -45,8 +45,12 @@ PY
    test ! -f /etc/grectl/gre1.toml
  fi
  systemd-analyze verify grectl@gre1.service grectl-refresh.timer grectl-performance.service
- args=("$side" --peer 192.0.2.2 --backup 2001:db8:20::2)
- if [[ $side == iran ]]; then args+=(--ports tcp:443:8443,both:8080); fi
+ args=("$side" --peer 192.0.2.2)
+ if [[ $side == iran ]]; then
+   args+=(--mode auto --ports tcp:443:8443,both:8080)
+ else
+   args+=(--mode fou --backup-mode gre --backup 2001:db8:20::2)
+ fi
  run_setup "${args[@]}" --print > "$tmp/preview"
  test ! -f /etc/grectl/gre1.toml
  original=$(ip netns exec installtest sysctl -n net.ipv4.tcp_congestion_control)
@@ -56,6 +60,7 @@ PY
  # Simulate the volatile state loss of a reboot.
  ip -n installtest link del gre1
  ip -n installtest link del gre1_b
+ ip -n installtest -4 fou del port 4754 local 192.0.2.1 peer 192.0.2.2 peer_port 4754
  ip netns exec installtest nft delete table ip grectl_gre1
  python3 - <<'PY'
 import json,pathlib
@@ -94,6 +99,7 @@ PY
  run_setup remove --restore-forwarding
  test ! -e /etc/grectl/gre1.toml
  if ip -n installtest link show gre1; then exit 1; fi
+ test -z "$(ip -n installtest -4 fou show)"
  apt-get purge -y grectl
  test ! -e /usr/bin/grectl
  echo "DEB_PASS $side"
