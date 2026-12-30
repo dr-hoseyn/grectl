@@ -95,16 +95,21 @@ ip -n "$a" link set gre1 mtu 1320
 if A apply; then exit 1; fi
 ip -n "$a" link show gre1 | grep 'mtu 1320'
 ip -n "$a" link set gre1 mtu 1476
+# A reload must wake probes even if the previous interval was long.
+sed -i 's/^interval = 4/interval = 60/' "$tmp/a.toml"
 ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
 sleep 2
 A health
 A profile | grep '"port": 8443'
-sed -i s/8443/8444/ "$tmp/a.toml"
+sed -i 's/8443/8444/;s/^interval = 60/interval = 4/' "$tmp/a.toml"
 kill -HUP "$pid"
-sleep 2
-ip netns exec "$u" python3 tests/echo.py 8444
+for i in {1..30}; do
+  if A profile | grep '"port": 8444'; then break; fi
+  sleep .1
+done
 A profile | grep '"port": 8444'
+ip netns exec "$u" python3 tests/echo.py 8444
 ip -n "$a" link del gre1
 sleep 6
 A health

@@ -226,7 +226,9 @@ fn daemon(c: Config, cfg: &Path, path: &Path) -> Result<()> {
                     h.service_paths.clear();
                     dirty = true;
                     event("reloaded", &paths[0].name);
+                    // Publish fresh service checks without waiting for the old interval.
                     retry = Instant::now();
+                    next = retry;
                 }
                 Err(e) => event("reload_rejected", &e.to_string()),
             }
