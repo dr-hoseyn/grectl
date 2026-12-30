@@ -3,6 +3,7 @@
 import asyncio
 import sys
 import resource
+from pathlib import Path
 
 COUNT = 10000
 resource.setrlimit(
@@ -38,6 +39,15 @@ async def main():
             w.write(b"ok")
         assert all(x == b"ok" for x in await asyncio.gather(*(r.readexactly(2) for r, _ in conns)))
         await asyncio.sleep(1)
+    if len(sys.argv) > 2:
+        marker = Path(sys.argv[2])
+        marker.touch()
+        for _ in range(300):
+            if not marker.exists():
+                break
+            await asyncio.sleep(.05)
+        else:
+            raise TimeoutError("dashboard did not finish")
     print("LIVE_TCP_PASS", len(conns))
     for _, w in conns:
         w.close()

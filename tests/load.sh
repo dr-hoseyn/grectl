@@ -6,8 +6,29 @@ A apply
 ip netns exec "$b" python3 tests/load.py listen &
 ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
+ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c examples/foreign.toml run &
+service_pid=$!
 sleep 2
-ip netns exec "$u" timeout 100 python3 tests/load.py connect
+ip netns exec "$u" timeout 100 python3 tests/load.py connect "$tmp/live" &
+clients=$!
+for i in {1..900}; do
+ [[ -f $tmp/live ]] && break
+ kill -0 "$clients"
+ sleep .1
+done
+test -f "$tmp/live"
+B dashboard --once > "$tmp/once"
+grep 'Host TCP established 10000 ' "$tmp/once"
+ip netns exec "$b" env GRECTL_STATE="$tmp/right" timeout 4 "$bin" -c examples/foreign.toml dashboard > "$tmp/dashboard" || test $? = 124
+grep 'sample age pending' "$tmp/dashboard"
+grep 'Host TCP established 10000 ' "$tmp/dashboard"
+test "$(grep -c 'GRECTL    gre1' "$tmp/dashboard")" -ge 3
+A dashboard --once | grep 'RX includes user downloads'
+rm "$tmp/live"
+wait "$clients"
+kill -TERM "$service_pid"
+wait "$service_pid"
+echo DASHBOARD_LIVE_PASS
 ps -p "$pid" -o pid,rss,pcpu
 for spec in "50 1" "100 5" "150 10" "200 15" "300 20"; do
  read -r delay loss <<< "$spec"

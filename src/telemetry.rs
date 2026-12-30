@@ -423,28 +423,110 @@ fn counters(c: &Config) -> Option<[u64; 4]> {
         ])
     })
 }
-fn socket_counts() -> [Option<usize>; 2] {
+fn count_rows(mut reader: impl io::BufRead, tcp: bool) -> io::Result<usize> {
+    let mut row = Vec::with_capacity(256);
+    reader.read_until(b'\n', &mut row)?;
+    let mut total = 0;
+    loop {
+        row.clear();
+        if reader.read_until(b'\n', &mut row)? == 0 {
+            return Ok(total);
+        }
+        let state = row
+            .split(u8::is_ascii_whitespace)
+            .filter(|s| !s.is_empty())
+            .nth(3);
+        if state.is_some_and(|s| !tcp || s == b"01") {
+            total += 1;
+        }
+    }
+}
+
+type Counts = [Option<usize>; 2];
+
+fn socket_counts() -> Counts {
     ["tcp", "udp"].map(|proto| {
         let mut n = 0;
         for family in ["", "6"] {
             let path = format!("/proc/net/{proto}{family}");
-            let Ok(f) = fs::File::open(path) else {
-                if family.is_empty() {
-                    return None;
-                }
-                continue;
+            let f = match fs::File::open(path) {
+                Ok(f) => f,
+                Err(e) if !family.is_empty() && e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
             };
-            use std::io::BufRead;
-            for line in io::BufReader::new(f).lines().skip(1) {
-                let line = line.ok()?;
-                if proto == "udp" || line.split_whitespace().nth(3) == Some("01") {
-                    n += 1;
-                }
-            }
+            n += count_rows(io::BufReader::new(f), proto == "tcp").ok()?;
         }
         Some(n)
     })
 }
+
+#[derive(Default)]
+struct SocketSampler {
+    worker: Option<std::thread::JoinHandle<(Counts, Instant)>>,
+    sampled: Option<Instant>,
+    counts: Counts,
+}
+
+impl SocketSampler {
+    fn refresh(&mut self, scan: fn() -> Counts) {
+        if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+            let (counts, completed) = self
+                .worker
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| ([None; 2], Instant::now()));
+            self.counts = counts;
+            self.sampled = Some(completed);
+        }
+        if self.worker.is_none() && self.sampled.is_none_or(|t| t.elapsed().as_secs() >= 15) {
+            match std::thread::Builder::new()
+                .name("socket-count".into())
+                .spawn(move || (scan(), Instant::now()))
+            {
+                Ok(worker) => self.worker = Some(worker),
+                Err(_) => {
+                    self.counts = [None; 2];
+                    self.sampled = Some(Instant::now());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn socket_table_states_and_fragmented_rows() {
+    let table = b"sl local remote st\n  0: a b 01 extra\n 1: a b 0A\n 2: a b 08\n\n 3: a b 01";
+    for size in [1, 7, 8192] {
+        let reader = || io::BufReader::with_capacity(size, &table[..]);
+        assert_eq!(count_rows(reader(), true).unwrap(), 2);
+        assert_eq!(count_rows(reader(), false).unwrap(), 4);
+    }
+}
+
+#[test]
+fn socket_scan_never_queues_overlapping_jobs() {
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut sampler = SocketSampler {
+        worker: Some(std::thread::spawn(move || {
+            gate.recv().unwrap();
+            ([Some(10000), Some(2)], Instant::now())
+        })),
+        ..Default::default()
+    };
+    let id = sampler.worker.as_ref().unwrap().thread().id();
+    sampler.refresh(|| panic!("overlapping scan"));
+    assert_eq!(sampler.worker.as_ref().unwrap().thread().id(), id);
+    release.send(()).unwrap();
+    let start = Instant::now();
+    while sampler.worker.is_some() {
+        sampler.refresh(|| panic!("cache expired early"));
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::yield_now();
+    }
+    assert_eq!(sampler.counts, [Some(10000), Some(2)]);
+}
+
 fn show<T: std::fmt::Display>(v: Option<T>) -> String {
     v.map_or_else(|| "-".into(), |x| x.to_string())
 }
@@ -453,15 +535,12 @@ fn pair(v: Option<[f64; 2]>) -> String {
 }
 pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
     let paths = c.paths();
-    let mut prev: Vec<Option<[u64; 4]>> = vec![None; paths.len()];
-    let mut last = Instant::now();
+    let mut prev: Vec<Option<(Instant, [u64; 4])>> = vec![None; paths.len()];
     let mut first = true;
-    let mut sockets = [None; 2];
-    let mut sampled = Instant::now();
+    let mut sampler = SocketSampler::default();
     loop {
         let h: Health = serde_json::from_slice(&fs::read(report).context("start grectl first")?)?;
-        let elapsed = last.elapsed().as_secs_f64().max(0.001);
-        last = Instant::now();
+
         if !once {
             print!("\x1b[2J\x1b[H")
         }
@@ -504,14 +583,21 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 show(h.adaptive.congested.get(i))
             );
         }
-        if first || sampled.elapsed().as_secs() >= 15 {
-            sockets = socket_counts();
-            sampled = Instant::now();
-        }
+        let socket_age = if once {
+            sampler.counts = socket_counts();
+            "now".to_string()
+        } else {
+            sampler.refresh(socket_counts);
+            sampler.sampled.map_or_else(
+                || "pending".to_string(),
+                |t| format!("{}s", t.elapsed().as_secs()),
+            )
+        };
         println!(
-            "Host TCP established {}   UDP sockets {}   Short probes Mb/s down/up   age {}",
-            show(sockets[0]),
-            show(sockets[1]),
+            "Host TCP established {}   UDP sockets {}   sample age {}   Short probes Mb/s down/up   age {}",
+            show(sampler.counts[0]),
+            show(sampler.counts[1]),
+            socket_age,
             show(
                 (h.adaptive.survey.time > 0)
                     .then(|| format!("{}s", now().saturating_sub(h.adaptive.survey.time)))
@@ -550,6 +636,11 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 println!("Path {i} observed RX/TX Mb/s ({:.1}s) {:.2?}   peaks over up to 15m {:.2?} ({} windows)",s.interval_ms as f64/1000.,last,peak,s.windows);
             }
         }
+        if !c.forward.is_empty() {
+            println!(
+                "Ingress GRE traffic    RX includes user downloads    TX includes user uploads"
+            );
+        }
         println!("    PATH             RX Mb/s  TX Mb/s   RTT ms  JITTER    LOSS    MTU    DROPS");
         for (i, p) in paths.iter().enumerate() {
             let Some(v) = counters(p) else {
@@ -557,10 +648,14 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 println!("   {:15} counters unavailable", p.name);
                 continue;
             };
+            let sampled = Instant::now();
             let rate = |j: usize| {
                 prev[i]
-                    .and_then(|old| v[j].checked_sub(old[j]))
-                    .map(|delta| delta as f64 * 8e-6 / elapsed)
+                    .and_then(|(prior, old)| {
+                        let elapsed = sampled.duration_since(prior).as_secs_f64();
+                        let delta = v[j].checked_sub(old[j])?;
+                        (elapsed > 0.).then_some(delta as f64 * 8e-6 / elapsed)
+                    })
                     .or_else(|| {
                         if first {
                             h.adaptive.observed.get(i)?.latest_mbps.map(|x| x[j])
@@ -583,7 +678,7 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 h.mtu.get(i).copied().flatten().unwrap_or_default(),
                 v[2].saturating_add(v[3])
             );
-            prev[i] = Some(v)
+            prev[i] = Some((sampled, v))
         }
         println!(
             "Switches {}   last {}   recoveries {}",
