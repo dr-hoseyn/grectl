@@ -25,13 +25,21 @@ Confirmed deletion runs ownership checks on every configured path before the fir
 
 ## Missing echo replies
 
-A missed ICMP probe still increases the loss counters. The selector waits for the configured failure threshold before an outage decision. If the active path is eligible for service checks, the ingress attempts a fresh 650 ms TCP connect on the same configured destination port across eligible paths. It prefers the port used in the current outage, then a previously successful scheduled port, then the current rotation target. It verifies the peer route and the local address of a successful socket. A previously observed handshake alone cannot keep a path active.
+A missed ICMP probe still increases the loss counters. The selector waits for the configured failure threshold before an outage decision. If the active path is eligible for TCP outage checks, the ingress attempts a fresh 650 ms TCP connect on the same configured destination port across eligible paths. It prefers the port used in the current outage, then a previously successful scheduled port, then the current rotation target. It verifies the peer route and the local address of a successful socket. A previously observed handshake alone cannot keep a path active.
 
 - If the active path succeeds, it remains active and quality switching pauses for 30 seconds. The usual split policy may still reduce the share of paths with high echo loss.
 - If the active check fails and an alternate answers ICMP, normal emergency selection applies. If all echo probes fail, a switch with reason `tcp_outage` requires two matching comparisons 3–12 seconds apart on the same port, with the same active path failing and the same alternative succeeding both times.
-- The check is skipped for blocked paths, when service checks are disabled, when no TCP target exists, when an explicit UDP echo target is configured or when measured conntrack use reaches 90%. Under these conditions ordinary echo-based failover remains available.
+- The TCP outage check is skipped for blocked paths, when service checks are disabled, when no TCP target exists, when an explicit UDP echo target is configured or when measured conntrack use reaches 90%. ICMP failover remains available. A configured UDP echo target enables the UDP checks below.
 
 The `outage_tcp` record identifies the path that was active **before** the decision. A list of confirmed alternative indexes is provided in `confirmed`. The root `active` field identifies the resulting path. A successful check during an echo outage produces `tcp_reachable` with `grectl_tcp_reachable_without_echo 1` and `grectl_probe_success 0`. Check the stale flag and timestamps. The scheduled `service` report has its own timestamp. A TCP handshake does not prove that the application returned data or that UDP is usable.
+
+### Explicit UDP echo target
+
+An ingress `udp_echo_port` selects UDP evidence for outage decisions even when TCP ports are present. The scheduled TCP rotation is still available during normal operation. Each eligible path sends one 96-byte datagram in parallel with ICMP probing. A connected socket bound to that path's inner address accepts only the expected peer and port. The reply must match the request byte for byte. The tag is for correlation only and provides no authentication.
+
+A timeout, refused request or mismatched response is a missed sample. A blocked interface, missing route, failed local bind or unsent probe provides no observation and does not increase the UDP loss denominator. The rolling UDP window covers up to 60 seconds. Conntrack pressure is sampled before starting the probes each round. At 90% or higher optional service probes pause. The passive reply counters remain separate.
+
+After repeated ICMP loss the current round appears under `outage_udp`. The same two-comparison rule applies when all ICMP probes fail. The switch reason is `udp_outage`. With a valid reply on the resulting active path, the daemon reports `udp_reachable` and exports `grectl_udp_reachable_without_echo 1`. ICMP loss and RTT stay independent. A UDP-only configuration without an echo target continues to use ICMP for outage decisions.
 
 ## MTU discovery
 

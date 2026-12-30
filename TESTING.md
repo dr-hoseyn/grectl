@@ -1,5 +1,17 @@
 # Test and performance report
 
+## Release 0.7.7
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52687851808) builds cbb1a27. The amd64 package SHA-256 is `71cbe6be48b0a34d270ac72b0a71473f7056a681cd66b81342d372192ff21b07` and the executable SHA-256 is `83ac00f645c2fe509eb9b775cd90d61276b953fa62bc3d832fc5fd89dbfa5ac2`. The installation suite exercises upgrade from 0.7.6 and rollback to that release.
+
+### UDP-only continuity
+
+The isolated `backup-udp` case uses a private, test-only UDP responder on port 38081, separate from the services reached through the public port maps. Only the fixture starts that process. The service records every probe and checks its length and tunnel source. With the primary ICMP path blocked, the ingress should retain a responding UDP path. With both echo paths filtered, the fixture alters one byte of each primary UDP reply while preserving its length. The alternative must return the original payload twice on the same path before the ingress moves new flows there.
+
+The client checks the service-visible source address and destination port for 8080, 10000 and 10002 on both paths. After ICMP recovery the test restarts the manager with service checks disabled and compares the responder's request log before and after the disabled interval. Unit tests cover skipped samples and suspension under conntrack pressure. These checks do not measure throughput or prove availability of unrelated services.
+
+The release run passed 36 Rust tests, 22 Python tests, the TCP and UDP continuity cases and the 10,000-connection load case. The UDP check kept path 0 when both responses matched. After two failed comparisons it switched once to path 1. The service saw ports 8080, 20000 and 20002 from the expected tunnel source before and after the switch. No additional probe reached the responder during the disabled interval.
+
 ## Release 0.7.6
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52686489088) builds 2f3fdd3. The amd64 package SHA-256 is `1321d891c2b94bf79a9b7e52b82a7c97ae5688140e006444953df95dff85ef16` and the executable SHA-256 is `1928c2a3fba040f4feeeec27c87ab9e4574e7a769a46dff5a76351f9411c66f4`. The installation test upgrades from 0.7.5 and exercises a downgrade to that release. The MTU comparison still uses a separate pinned 0.7.4 package.
