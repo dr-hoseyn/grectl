@@ -1,5 +1,25 @@
 # Test and performance report
 
+## Release 0.7.4
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52683080015) builds commit a16eff5. The amd64 package SHA-256 is `8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13` and the executable SHA-256 is `aa65ea46a9b1005522bec586f44fce9851d0194546eae71e004ba0f9b183bad3`. The upgrade test deliberately fails verification after installation, recovers 0.7.3 and then installs 0.7.4. The reload test checks the monitored TCP destination before and after the change from 8443 to 8444. The backup test also checks that a manually disabled interface does not cause a false no-return warning.
+
+The workflow passed 30 Rust and 22 Python tests plus the namespace suite, including 10,000 live TCP connections. A single `ps` sample immediately after the client test showed 1,644 KiB RSS and 0.1% CPU for the manager. The earlier 0.7.3 job showed 1,680 KiB and 0.1% on another runner. These readings omit child processes and kernel forwarding, and the load scenario disables service checks. They do not establish an overall CPU or memory improvement.
+
+### Monitoring cost
+
+Run `python tests/monitor-cost.py` from a checkout with the v0.7.3 commit available locally, Python 3, Git and Rust. It works in a temporary directory. The benchmark models one service-check round with two paths, no capacity file and sparse ports configured for both protocols. It uses the actual v0.7.3 configuration parser and path builder and reproduces its five path-list constructions and TCP selection loop. The comparison reuses paths and looks up the next destination in the new range index. Every selected port is compared for equality before timing.
+
+Median nanoseconds per round across 11 interleaved batches on Windows x64, rustc 1.101.0, release profile.
+
+| Ports | 0.7.3 configuration work | 0.7.4 configuration work |
+| ---: | ---: | ---: |
+| 1 | 5,190 | 2 |
+| 128 | 213,711 | 12 |
+| 1,024 | 2,083,200 | 15 |
+
+These are isolated timings. Values in the low nanoseconds are sensitive to platform and compiler effects. Setup, reload, reading saved state, kernel operations, probes, packet forwarding and service response time are excluded. The saving at 1,024 ports was about 2 ms on a service-check round. This does not measure total daemon CPU, memory use or WAN throughput.
+
 ## Release 0.7.3
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52622439866) tested e98f75b on Ubuntu 24.04. It passed 28 Rust tests, 22 Python tests, setup, rollback to 0.7.2, upgrade to 0.7.3 and the namespace suite. The amd64 package SHA-256 is `de8a6e960acf810ace841aa9eb3b321347308d6641869eacbb16821e62c2a357` and the executable SHA-256 is `45fae935a59a08e3f57b33388c3b75399544b5e127731ade496f66ae7bc23c3d`.
