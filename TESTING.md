@@ -1,5 +1,13 @@
 # Test and performance report
 
+## Release 0.7.12
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52697981262) tested ccdf86c. The amd64 package SHA-256 is `93ed8618f64ca5a8a1e7590e857fa298a42ed26b7ff057ab3994efc913ff500b` and the executable SHA-256 is `05b181489b187dda99c88b000af4b5d0507fb48afc45914f6c1bf9c42be90aff`.
+
+All 41 Rust and 38 Python tests passed. A namespace test saved a complete report from GRE interface 10, removed the device and let the daemon recreate it as interface 11. The saved report showed measured rates on the original device. On the replacement the same report displayed dashes and omitted the obsolete peak. Live metrics reported the new index. Unit tests also covered a replacement with larger counters, missing samples, long gaps, and simultaneous drops and resets on separate paths.
+
+The run also verified upgrade and rollback with 0.7.11, UDP continuity and 10,000 live TCP connections. No new WAN benchmark was run.
+
 ## Release 0.7.11
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52696553922) tested 09e4d3e. The amd64 package SHA-256 is `42fa47c08f340318be153acd4b74981cf4d0873a973a175cc431bc36481cebc2` and the executable SHA-256 is `2cf9c7aa8e6a0b4a83f2f9ff5e5272d5be17a15b821fb88552266237dd34ba8b`.

@@ -1,6 +1,6 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.11)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.12)
 
 ## One command per server
 
@@ -10,16 +10,16 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.11/grectl_0.7.11_amd64.deb -o grectl.deb; echo '42fa47c08f340318be153acd4b74981cf4d0873a973a175cc431bc36481cebc2  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.12/grectl_0.7.12_amd64.deb -o grectl.deb; echo '93ed8618f64ca5a8a1e7590e857fa298a42ed26b7ff057ab3994efc913ff500b  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.11/grectl_0.7.11_amd64.deb -o grectl.deb; echo '42fa47c08f340318be153acd4b74981cf4d0873a973a175cc431bc36481cebc2  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.12/grectl_0.7.12_amd64.deb -o grectl.deb; echo '93ed8618f64ca5a8a1e7590e857fa298a42ed26b7ff057ab3994efc913ff500b  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 From a healthy packaged installation of v0.6.0 or later run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.11; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '42fa47c08f340318be153acd4b74981cf4d0873a973a175cc431bc36481cebc2  0.7.11.deb' | sha256sum -c -; dpkg-deb -x 0.7.11.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.11.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.12; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '93ed8618f64ca5a8a1e7590e857fa298a42ed26b7ff057ab3994efc913ff500b  0.7.12.deb' | sha256sum -c -; dpkg-deb -x 0.7.12.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.12.deb 0.5.0.deb)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
@@ -33,6 +33,12 @@ bash setup.sh iran --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8
 ## Version 0.7
 
 Run `sudo grectl dashboard` for per-interface RX/TX from the local host's perspective, the target split, conntrack use, per-core CPU load, kernel errors and congestion indicators. Do not add WAN and GRE byte counts together. The same payload can appear on both. `sudo grectl profile` reports RTT and loss windows of 10, 60 and 900 seconds. Short windows containing very few samples can be noisy. `sudo grectl history` returns JSON summaries stored once per minute in 168 rotating UTC hour files under /var/lib/grectl. A restart resets the in-memory windows. Empty periods have no records.
+
+### Counters after link recovery in 0.7.12
+
+Each path has an independent baseline. A change of Linux interface index, any counter decrease, a missing sample or a gap longer than 75 seconds invalidates that path's passive rate history. The daemon waits for a new complete window before publishing another passive rate. Live dashboard deltas can resume on the next comparable read. The dashboard hides the old path's rate if its report refers to a different interface index.
+
+`grectl profile` exposes `adaptive.observed[].ifindex` and `drop_delta` in RX, TX order. The latter is null without two comparable samples. In Prometheus, `grectl_path_ifindex` identifies the device and `grectl_path_drops_last_interval` reports new interface drops per path and direction during the most recent daemon interval. It is a gauge. Scrapes may repeat an interval. These interface drops and probe loss percentages measure different events.
 
 ### Live dashboard in 0.7.11
 
