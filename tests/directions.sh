@@ -54,3 +54,31 @@ done
 kill "$sink"
 wait "$sink" || true
 echo DIRECTIONAL_QUEUE_PASS
+
+# Stop after the actual kernel write, before the helper confirms it.
+ip netns exec "$a" python3 - "$tmp/tx" <<'PY'
+import importlib.util,sys
+from pathlib import Path
+from unittest.mock import patch
+spec=importlib.util.spec_from_file_location("tune","packaging/tune.py")
+t=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(t)
+t.ROOT=Path(sys.argv[1])
+length=t.DEV/"gre1/tx_queue_len"
+with patch.object(t,"features",return_value={}):
+    for manual in (False, True):
+        with patch.object(t,"queue_value",side_effect=KeyboardInterrupt):
+            try:
+                t.hardware("throughput",[0],2,4096)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("fault injection missed queue write")
+        assert t.read(length)=="1500"
+        if manual:
+            t.subprocess.run(["ip","link","set","dev","gre1","txqueuelen","1250"],check=True)
+        t.hardware("balanced",[],0,0,True)
+        assert t.read(length)==("1250" if manual else "1000")
+        assert not (t.ROOT/"queues.state").exists()
+print("QUEUE_RECOVERY_PASS")
+PY

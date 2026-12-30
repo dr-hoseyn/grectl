@@ -348,6 +348,40 @@ def queue_trial(rec, desired, values, traffic, now):
     return pending
 
 
+def finish_queue_write(rec, values):
+    """Resolve an interrupted write using the kernel value on the same device."""
+    change = rec.get("writing")
+    if not change:
+        return
+    key, before, target, keep, trial = change
+    if key not in values:
+        raise OSError("cannot verify pending change to " + key)
+    current = values[key]
+    if current == target:
+        if keep:
+            initial = rec["owned"].get(key, [before])[0]
+            rec["owned"][key] = [initial, target]
+        else:
+            rec["owned"].pop(key, None)
+        if trial:
+            rec["trial"] = trial
+            rec["action"] = "testing " + key
+    elif current != before:
+        rec["owned"].pop(key, None)
+        if key not in rec["manual"]:
+            rec["manual"].append(key)
+        print("Preserving external queue change:", key, file=sys.stderr)
+    del rec["writing"]
+
+
+def queue_value(dev, queue, key):
+    if key == "rps":
+        return normalized(queue, read(queue))
+    if key == "txqueuelen":
+        return read(dev / "tx_queue_len")
+    return features(dev.name).get(key)
+
+
 def hardware(profile, cpus, capacity, ram, restoring=False):
     # Restrict adjustments to grectl single-queue GRE devices. Never change WAN NIC flags.
     path = ROOT / "queues.state"
@@ -355,22 +389,26 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
     active = {}
     now = time.monotonic()
     boot = read(Path("/proc/sys/kernel/random/boot_id"))
+    data = current_boot(data, boot)
     for queue in queues():
         dev = queue.parents[2]
         try:
             name = dev.name
             idx = index(queue)
-            counters = [
-                int(read(dev / "statistics" / k))
-                for k in ("rx_packets", "rx_dropped", "tx_dropped")
-            ]
             rec = data.get(name, {})
             if rec.get("index") != idx or rec.get("boot") != boot:
                 rec = {"index": idx, "owned": {}, "manual": [], "boot": boot}
             active[name] = rec
-            tx = int(read(dev / "statistics" / "tx_packets"))
-            sizes = [int(read(dev / "statistics" / k)) for k in ("rx_bytes", "tx_bytes")]
-            traffic = queue_sample(rec, counters, tx, sizes, now)
+            if restoring:
+                traffic = {}
+            else:
+                counters = [
+                    int(read(dev / "statistics" / k))
+                    for k in ("rx_packets", "rx_dropped", "tx_dropped")
+                ]
+                tx = int(read(dev / "statistics" / "tx_packets"))
+                sizes = [int(read(dev / "statistics" / k)) for k in ("rx_bytes", "tx_bytes")]
+                traffic = queue_sample(rec, counters, tx, sizes, now)
             busy = {d for d, sample in traffic.items() if sample.busy}
             # Hold each direction independently for one quiet interval.
             high = set()
@@ -383,6 +421,8 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
             rec["busy"] = bool(high)
             vals = features(name)
             vals["txqueuelen"] = read(dev / "tx_queue_len")
+            vals["rps"] = normalized(queue, read(queue))
+            finish_queue_write(rec, vals)
             desired = {}
             if high and ram >= 2048 and capacity >= 2 and not restoring:
                 desired = {"gro": "on", "gso": "on", "tso": "on"}
@@ -391,7 +431,6 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                 if vals["txqueuelen"] == "1000" or "txqueuelen" in rec["owned"]:
                     desired["txqueuelen"] = "2048" if capacity >= 4 else "1500"
             desired = {k: v for k, v in desired.items() if direction(k) in high}
-            vals["rps"] = normalized(queue, read(queue))
             pending = None
             if profile == "auto" and not restoring:
                 pending = queue_trial(rec, desired, vals, traffic, now)
@@ -402,6 +441,7 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                 owned = rec["owned"].get(k)
                 if owned and value != owned[1]:
                     rec["manual"].append(k)
+                    print("Preserving external queue change:", name, k, file=sys.stderr)
                     del rec["owned"][k]
                     continue
                 if k in rec["manual"] or (k not in desired and not owned):
@@ -415,6 +455,9 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                     continue
                 if index(queue) != idx or read(dev / "ifalias") != "grectl:" + name:
                     break
+                trial = pending if pending and k == pending[0] else None
+                rec["writing"] = [k, value, target, k in desired, trial]
+                save(path, {**data, **active})
                 if k == "rps":
                     queue.write_text(
                         mask(
@@ -434,19 +477,33 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
                     )
                 else:
                     subprocess.run(["ethtool", "-K", name, k, target], check=True, timeout=4)
-                if k in desired:
-                    rec["owned"][k] = [owned[0] if owned else value, target]
-                else:
-                    del rec["owned"][k]
-                if pending and k == pending[0]:
-                    rec["trial"] = pending
-                    rec["action"] = "testing " + k
+                if index(queue) != idx or read(dev / "ifalias") != "grectl:" + name:
+                    raise OSError("GRE device changed during queue write")
+                if queue_value(dev, queue, k) != target:
+                    raise OSError("kernel did not confirm " + k)
+                finish_queue_write(rec, {k: target})
                 save(path, {**data, **active})
             rec.pop("rollback", None)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print("Queue tuning skipped", exc, file=sys.stderr)
+    # A missing queue can be a transient read error. Keep its journal until
+    # the interface disappears or a new ifindex makes ownership obsolete.
+    for name, old in data.items():
+        if name in active or not re.fullmatch(r"gre1(?:_b|_[2-8])?", name):
+            continue
+        try:
+            if read(DEV / name / "ifindex") != old["index"]:
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        active[name] = old
     save(path, active)
-    if restoring and not any(r["owned"] for r in active.values()):
+    if restoring:
+        unresolved = [n for n, r in active.items() if r["owned"] or r.get("writing")]
+        if unresolved:
+            raise SystemExit("Queue restore incomplete, retry restore for " + ", ".join(unresolved))
         path.unlink(missing_ok=True)
     return {name: r["directions"] for name, r in active.items() if r.get("directions")}
 

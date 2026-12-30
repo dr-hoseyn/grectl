@@ -146,6 +146,64 @@ class Tests(unittest.TestCase):
                 self.assertFalse(sample(2400000))
                 self.assertEqual(run.call_count, 2)
 
+    def test_pending_queue_write(self):
+        for observed, expected in [("1500", ["1000", "1500"]), ("2048", ["1000", "2048"]),
+                                   ("1200", None)]:
+            rec = {"owned": {"txqueuelen": ["1000", "1500"]}, "manual": [],
+                   "writing": ["txqueuelen", "1500", "2048", True, None]}
+            with self.assertRaises(OSError):
+                t.finish_queue_write(rec, {})
+            t.finish_queue_write(rec, {"txqueuelen": observed})
+            self.assertEqual(rec["owned"].get("txqueuelen"), expected)
+            self.assertEqual("txqueuelen" in rec["manual"], expected is None)
+            self.assertNotIn("writing", rec)
+
+    def test_crash_after_queue_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            dev = base / "gre1"
+            queue = dev / "queues/rx-0/rps_cpus"
+            queue.parent.mkdir(parents=True)
+            queue.write_text("0")
+            (dev / "ifalias").write_text("grectl:gre1")
+            (dev / "ifindex").write_text("42")
+            length = dev / "tx_queue_len"
+            length.write_text("1000")
+            stats = dev / "statistics"
+            stats.mkdir()
+            for field in ("rx_packets", "tx_packets", "rx_dropped", "tx_dropped", "rx_bytes", "tx_bytes"):
+                (stats / field).write_text("0")
+            journal = base / "queues.state"
+            original = t.read
+
+            def read(path):
+                return "boot" if path.name == "boot_id" else original(path)
+
+            def interrupt(args, **kwargs):
+                self.assertEqual(json.loads(journal.read_text())["gre1"]["writing"][2], args[-1])
+                length.write_text(args[-1])
+                raise KeyboardInterrupt
+
+            with patch.object(t, "DEV", base), patch.object(t, "ROOT", base), \
+                 patch.object(t, "read", read), patch.object(t, "features", return_value={}), \
+                 patch.object(t.subprocess, "run", side_effect=interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    t.hardware("throughput", [0], 2, 4096)
+                self.assertEqual(length.read_text(), "1500")
+                (stats / "rx_bytes").unlink()
+                t.hardware("auto", [0], 2, 4096)
+                self.assertIn("writing", json.loads(journal.read_text())["gre1"])
+                queue.unlink()
+                with self.assertRaisesRegex(SystemExit, "Queue restore incomplete"):
+                    t.hardware("balanced", [], 0, 0, True)
+                self.assertTrue(journal.exists())
+                queue.write_text("0")
+                with self.assertRaises(KeyboardInterrupt):
+                    t.hardware("balanced", [], 0, 0, True)
+                self.assertEqual(length.read_text(), "1000")
+                t.hardware("balanced", [], 0, 0, True)
+                self.assertFalse(journal.exists())
+
     def test_udp(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
