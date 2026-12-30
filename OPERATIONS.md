@@ -8,6 +8,12 @@ The controller uses serde for strict configuration and state, toml for the input
 
 System prerequisites include ip_gre support and CAP_NET_ADMIN plus CAP_NET_RAW. The systemd unit limits capabilities and makes system paths read-only. Protect the binary, configuration, state and entire command search path from untrusted writers. Only use GRECTL_STATE for a private trusted directory in tests. Commands run with elevated network privileges. No secrets belong in TOML. Snapshots contain endpoint addresses and GRE keys in plain text. Review diagnostics before sharing.
 
+## Transport configuration
+
+Use the same mode, address order and UDP ports at both ends. In TOML, omit `fou_port` for native GRE or set it to the UDP port for that path. The wizard renders `--mode auto` as a native primary and a keyed FOU backup on the same pair. It reserves one backup slot and uses separate inner addresses. Make the service reachable on each path. The GRE key distinguishes interfaces and provides no authentication.
+
+For FOU check `ip -4 fou show` or `ip -6 fou show`. The UDP listener must use the configured local and peer addresses, peer port and protocol 47. A conflicting listener stops setup. The manager recreates missing managed registrations and removes its own on deletion. Check UDP filtering and any port translation in both directions. Use `sudo grectl doctor` and verify the actual service under load before choosing a permanent transport.
+
 ## Reconciliation
 
 1. Read the current kernel state, persisted instance record and route to the outer remote. Refuse existing unowned interfaces or conflicting nftables tables.
@@ -28,7 +34,7 @@ Confirmed deletion runs ownership checks on every configured path before the fir
 A missed ICMP probe still increases the loss counters. The selector waits for the configured failure threshold before an outage decision. If the active path is eligible for TCP outage checks, the ingress attempts a fresh 650 ms TCP connect on the same configured destination port across eligible paths. It prefers the port used in the current outage, then a previously successful scheduled port, then the current rotation target. It verifies the peer route and the local address of a successful socket. A previously observed handshake alone cannot keep a path active.
 
 - If the active path succeeds, it remains active and quality switching pauses for 30 seconds. The usual split policy may still reduce the share of paths with high echo loss.
-- If the active check fails and an alternate answers ICMP, normal emergency selection applies. If all echo probes fail, a switch with reason `tcp_outage` requires two matching comparisons 3–12 seconds apart on the same port, with the same active path failing and the same alternative succeeding both times.
+- If the active check fails and an alternate answers ICMP, normal emergency selection applies. If all echo probes fail, a switch with reason `tcp_outage` requires two matching comparisons 3â€“12 seconds apart on the same port, with the same active path failing and the same alternative succeeding both times.
 - The TCP outage check is skipped for blocked paths, when service checks are disabled, when no TCP target exists, when an explicit UDP echo target is configured or when measured conntrack use reaches 90%. ICMP failover remains available. A configured UDP echo target enables the UDP checks below.
 
 The `outage_tcp` record identifies the path that was active **before** the decision. A list of confirmed alternative indexes is provided in `confirmed`. The root `active` field identifies the resulting path. A successful check during an echo outage produces `tcp_reachable` with `grectl_tcp_reachable_without_echo 1` and `grectl_probe_success 0`. Check the stale flag and timestamps. The scheduled `service` report has its own timestamp. A TCP handshake does not prove that the application returned data or that UDP is usable.
@@ -51,12 +57,12 @@ The metric `grectl_path_mtu_searching` is one while a search is pending. A zero 
 
 ## Diagnosis
 
-- **Connection not working:** Compare the on-host address with local, check the outer route, protocol 47 in both directions and provider support. The examples assume directly addressable IPv4 endpoints. Do not treat successful public ICMP as a GRE test.
+- **Connection not working:** Compare the on-host address with local, check the outer route, the chosen transport in both directions and provider support. The examples assume directly addressable endpoints. Do not treat successful public ICMP as a GRE test.
 - **Unreachable:** Each host sends an independent ICMP echo through the GRE device. Defaults are one probe per four seconds, one-second timeout, three consecutive losses. Probe cadence varies with recent loss and jitter. Missing replies alone never authorize link recreation. An ICMP filter, overloaded peer or path failure may all look alike. A successful echo does not test the actual service.
 - **Echo succeeds, client fails:** Check the service bind address, forwarding policy on ingress, reverse-path filtering, NAT chain precedence, existing conntrack state and return route. GRE management cannot restore a remote service. Use a fresh client connection after a port reload.
-- **Small packets work:** Automatic MTU subtracts 20 bytes for IPv4 and four for GRE, plus four for an optional key, from the smaller known route/device budget. Explicit mtu must fit. The optional IPv6 backup uses 44 bytes with encaplimit disabled, plus four for a key. TTL defaults to 64 and TOS to zero. A large DF echo failure suggests investigating PMTU, ICMP and hidden encapsulation. It cannot prove a particular cause. Measure the path and set a lower manual MTU when necessary.
+- **Small packets work:** Automatic MTU subtracts 20 bytes for IPv4 or 40 for IPv6, four for GRE, four for an optional key and eight for optional FOU, from the smaller known route/device budget. Explicit mtu must fit. IPv6 uses disabled encaplimit. TTL defaults to 64 and TOS to zero. A large DF echo failure suggests investigating PMTU, ICMP and hidden encapsulation. It cannot prove a particular cause. Measure the path and set a lower manual MTU when necessary.
 - **Conflict after reboot:** Review journal and compare the saved record with ip and nft output. Prevent other managers from restoring the same devices or tables. A stale record never authorizes adopting a replacement device with a new interface index.
 
 ## Security scope
 
-Raw GRE does not prevent spoofing, replay or inspection. Restrict protocol 47 to the peer and restrict forwarded services to their intended audience. For an existing WireGuard or IPsec deployment, route the outer endpoints through the independently secured network and account for its effective MTU. grectl does not provision keys, verify IPsec coverage or enforce an encrypted path. Check these policies separately. No REST API or remote shell is exposed. Only CLI metrics are provided.
+Both modes lack confidentiality, authentication and replay protection. Restrict native IP protocol 47 or the configured FOU UDP ports to the peer and restrict forwarded services to their intended audience. For an existing WireGuard or IPsec deployment, route the outer endpoints through the independently secured network and account for its effective MTU. grectl does not provision keys, verify IPsec coverage or enforce an encrypted path. Check these policies separately. No REST API or remote shell is exposed. Only CLI metrics are provided.

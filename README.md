@@ -1,6 +1,22 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.14)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.8.0)
+
+## Transport selection in 0.8.0
+
+Choose the same mode on both servers. The wizard asks for it, or pass the option with the peer address to skip that prompt. [Persian unattended commands](SETUP-FA.md#نصب-و-تنظیم-بدون-پرسش-با-یک-دستور-در-هر-سرور) · [10-minute WAN comparison](BENCHMARK-0.8.0.md)
+
+| Option | Paths on the primary address pair | Allow in both directions between peers |
+| --- | --- | --- |
+| `--mode gre` (default) | Native GRE | IP protocol 47 |
+| `--mode fou` | GRE in UDP | UDP 4754 |
+| `--mode auto` | Native GRE plus keyed GRE in UDP | Both |
+
+Auto reserves the first backup slot. The ingress manager selects a path for new connections using health and quality, including measured capacity when comparable samples exist. A successful small probe may coexist with poor bulk transfer. Auto does not guarantee the highest throughput or preserve every existing connection during failover. Updating a package keeps the existing topology.
+
+Use `--fou-port 4754` to set the first UDP port. Additional FOU paths use consecutive ports in configuration order. Use the same values at both ends and avoid collisions with forwarded services. For extra addresses use `--backup-mode gre` or `--backup-mode fou`. The default follows the primary mode, with native GRE for extra addresses in auto. Both servers need matching IP families per path and stable peer addresses and ports. The installer tries matching kernel modules for FOU and stops if unavailable. Neither mode provides encryption or peer authentication.
+
+IPv6 can carry the primary or backup tunnel. Forwarded clients and inner endpoints still use IPv4. For an IPv6 primary with multiple local IPv4 addresses, specify `--ingress-ipv4 192.0.2.1` on ingress. With an outer MTU of 1500, calculated IPv4 inner MTUs are 1476 for GRE, 1468 for FOU and 1464 for the keyed FOU path in auto. IPv6 transport reduces each by another 20 bytes.
 
 ## One command per server
 
@@ -10,24 +26,24 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.14/grectl_0.7.14_amd64.deb -o grectl.deb; echo '509c022d3302d51547814c53140c26612b9dd6c1e89c585eb46fe6cfc02f9be1  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.0/grectl_0.8.0_amd64.deb -o grectl.deb; echo '347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.14/grectl_0.7.14_amd64.deb -o grectl.deb; echo '509c022d3302d51547814c53140c26612b9dd6c1e89c585eb46fe6cfc02f9be1  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.0/grectl_0.8.0_amd64.deb -o grectl.deb; echo '347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 From a healthy packaged installation of v0.6.0 or later run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.14; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '509c022d3302d51547814c53140c26612b9dd6c1e89c585eb46fe6cfc02f9be1  0.7.14.deb' | sha256sum -c -; dpkg-deb -x 0.7.14.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.14.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.8.0; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148  0.8.0.deb' | sha256sum -c -; dpkg-deb -x 0.8.0.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.8.0.deb 0.5.0.deb)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
 
-Enter the **other** server's primary IPv4 and optional backup IPv4 or IPv6 on each host. On ingress enter a list like `tcp:443:8443,both:8000-8100`. Use `--ssh-port N` to reserve a custom management port. Explicit arguments skip prompts. Preview an ingress configuration without installing anything with the following command.
+Enter the **other** server's primary IPv4 or IPv6 and optional backup IPv4 or IPv6 on each host. On ingress enter a list like `tcp:443:8443,both:8000-8100`. Use `--ssh-port N` to reserve a custom management port. Explicit arguments skip prompts. Preview an ingress configuration without installing anything with the following command.
 
 ```bash
-bash setup.sh iran --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8::1 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100 --print
+bash setup.sh iran --mode gre --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8::1 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100 --print
 ```
 
 ## Version 0.7
@@ -148,7 +164,7 @@ Menu edits require a healthy starting tunnel. A failed trial restores the previo
 
 ## Backup paths
 
-Pass one to eight ordered addresses as a comma-separated `--backup` argument. For example, `--backup 198.51.100.3,2001:db8::2` uses IPv4 and IPv6. Optionally pass a matching ordered list to `--backup-local`. Each host must use the same path order. The wizard assigns 10.77.N.1 and 10.77.N.2 on backup N, numbered from 1 through 8. Reserve devices gre1_b and gre1_2 through gre1_8. Existing `[backup]` remains the first backup. For each additional path append a `[[backups]]` block with equivalent fields.
+Pass one to eight ordered addresses (up to seven in auto mode) as a comma-separated `--backup` argument. For example, `--backup 198.51.100.3,2001:db8::2` uses IPv4 and IPv6. Optionally pass a matching ordered list to `--backup-local`. Each host must use the same path order. The wizard assigns 10.77.N.1 and 10.77.N.2 on backup N, numbered from 1 through 8. Reserve devices gre1_b and gre1_2 through gre1_8. Existing `[backup]` remains the first backup. For each additional path append a `[[backups]]` block with equivalent fields.
 
 The optional secondary tunnel uses GRE over IPv4 or ip6gre over IPv6, with IPv4 inside both. Each end needs an address in the selected family. The service stays on 10.77.0.2. It sees 10.77.1.1 on backup. This is path redundancy between the same two hosts. It does not duplicate the service on another machine or move static routes. Configure both sides together. Example on ingress, reversing local/remote and inner/peer on the other host:
 
@@ -178,7 +194,7 @@ The controller learns a per-path mean RTT for each UTC hour with exponential smo
 
 [![Linux](https://github.com/dr-hoseyn/grectl/actions/workflows/linux.yml/badge.svg)](https://github.com/dr-hoseyn/grectl/actions/workflows/linux.yml)
 
-Rust control plane for point-to-point Linux GRE over IPv4. The kernel handles GRE and connection tracking. The ingress host forwards only selected TCP and UDP ports to the service on the other end.
+Rust control plane for point-to-point Linux GRE over IPv4 or IPv6. The kernel handles GRE and connection tracking. The ingress host forwards only selected TCP and UDP ports to the service on the other end.
 
 **Experimental.** Validate in an isolated lab before deployment. The test report describes the measured paths and their limitations. GRE has no authentication or confidentiality. A GRE key is a selector. Use an authenticated, encrypted underlay or appropriate end-to-end protection for sensitive traffic.
 
@@ -205,7 +221,7 @@ The integration test requires network administration privileges, creates three t
 
 ## Alternative manual installation from source
 
-1. Ensure both endpoints have local IPv4 addresses, routes to each other and bidirectional IP protocol 47. Allow GRE only from the expected peer at the perimeter. Permit ICMP echo between inner addresses for monitoring and permit necessary path MTU feedback. Review ingress forwarding policy and host filtering. Keep an independent console available.
+1. Check routes and allow the selected transport only between the two endpoints as described above. Permit ICMP echo between inner addresses for monitoring and permit necessary path MTU feedback. Review ingress forwarding policy and host filtering. Keep an independent console available.
 2. Build and run `sudo sh packaging/install.sh` on each machine. It installs the binary and unit without starting them. Back up any existing installation first.
 3. On ingress, use [iran.toml](examples/iran.toml) as the template. On the service host, use [foreign.toml](examples/foreign.toml). Replace the documentation addresses with your own endpoints. Use distinct unused inner addresses. Save as `/etc/grectl/gre1.toml`, root-owned mode 0600. The instance name and config name must match. Reserve all custom SSH ports via `management_ports`. TCP 22 is always reserved. Do not overlap local services or other forwarding rules.
 4. Bind the destination service to its inner address. Validate the plans. On ingress check `sysctl net.ipv4.ip_forward` is 1. Configure any prerequisite changes separately under your own network policy.

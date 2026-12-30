@@ -1,5 +1,13 @@
 # Test and performance report
 
+## Release 0.8.0
+
+See the [10-minute comparison on two servers](BENCHMARK-0.8.0.md) for TCP transfer rates, incomplete uploads, UDP echo and TCP connection timings. The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52703908207) tested 0757b8f. The amd64 package SHA-256 is `347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148` and the executable SHA-256 is `efb40b56b7fee75cc38a56b7b8882095b90397a585de8c3a80d1aab9370a231b`.
+
+All 43 Rust and 49 Python tests passed. Linux namespaces covered GRE over UDP on IPv4 and IPv6, a mixed IPv6 backup, native GRE failure with automatic selection of FOU, listener conflict and repair, MTU and cleanup. The packaged setup ran twice on each role, recovered after simulated link and listener loss and removed its configuration. Upgrade and downgrade, UDP continuity and 10,000 live TCP connections passed.
+
+The eight published command lines were checked separately with local package fixtures and simulated privileged commands. Each accepted the expected file and stopped before installation when the package was corrupted. The WAN trial used temporary interfaces. It did not install the package or change system-wide TCP defaults on those servers.
+
 ## Release 0.7.14
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52700698375) tested 3cb819c. The amd64 package SHA-256 is `509c022d3302d51547814c53140c26612b9dd6c1e89c585eb46fe6cfc02f9be1` and the executable SHA-256 is `8da1917ae8ad4c0bb2fc6e9c86a2000994fb7fdcae8c9438c37c0a48c821552a`.
