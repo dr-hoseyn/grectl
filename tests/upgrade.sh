@@ -7,9 +7,9 @@ unit=grectl@gre1.service
 drop=/run/systemd/system/$unit.d
 test ! -e "$drop"
 old="$tmp/old.deb"
-new="$PWD/target/grectl_0.7.12_amd64.deb"
-curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.11/grectl_0.7.11_amd64.deb -o "$old"
-echo '42fa47c08f340318be153acd4b74981cf4d0873a973a175cc431bc36481cebc2  '"$old" | sha256sum -c -
+new="$PWD/target/grectl_0.7.13_amd64.deb"
+curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.12/grectl_0.7.12_amd64.deb -o "$old"
+echo '93ed8618f64ca5a8a1e7590e857fa298a42ed26b7ff057ab3994efc913ff500b  '"$old" | sha256sum -c -
 trap 'systemctl stop "$unit" || true; ip netns del upgradetest || true; ip netns del upgradepeer || true; rm -rf -- "$tmp"' EXIT
 ip netns add upgradetest
 ip netns add upgradepeer
@@ -18,9 +18,9 @@ ip -n upgradetest addr add 192.0.2.1/24 dev linka
 ip -n upgradepeer addr add 192.0.2.2/24 dev linkb
 ip -n upgradetest link set linka up
 ip -n upgradepeer link set linkb up
-ip -n upgradepeer link add grepeer type gre local 192.0.2.2 remote 192.0.2.1
-ip -n upgradepeer address add 10.77.0.1 peer 10.77.0.2/32 dev grepeer
-ip -n upgradepeer link set grepeer up
+ip -n upgradepeer link add gre1 type gre local 192.0.2.2 remote 192.0.2.1
+ip -n upgradepeer address add 10.77.0.1 peer 10.77.0.2/32 dev gre1
+ip -n upgradepeer link set gre1 up
 mkdir "$drop"
 printf '[Service]\nNetworkNamespacePath=/run/netns/upgradetest\n' > "$drop/network.conf"
 apt-get install -y --no-install-recommends "$old"
@@ -40,7 +40,7 @@ import runpy,sys
 admin=runpy.run_path(sys.argv[1])
 real=admin["verify_service"]
 def fail_new(version,prior):
-    if version=="0.7.12":
+    if version=="0.7.13":
         assert admin["get"]("grectl","--version").strip()==version
         raise RuntimeError("deliberate health failure")
     real(version,prior)
@@ -52,11 +52,11 @@ except RuntimeError as err:
 else:
     raise Exception("expected rollback")
 PY
-test "$(grectl --version)" = 0.7.11
+test "$(grectl --version)" = 0.7.12
 grectl health
 echo DOWNGRADE_PASS
 python3 -I "$helper" update-local "$new" "$old"
-test "$(grectl --version)" = 0.7.12
+test "$(grectl --version)" = 0.7.13
 grectl health
 cmp /etc/grectl/gre1.toml /var/lib/grectl/upgrade/gre1.toml
 echo UPGRADE_PASS

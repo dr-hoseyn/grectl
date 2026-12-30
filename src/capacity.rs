@@ -16,8 +16,28 @@ pub struct Sample {
     pub bbr: Option<[f64; 2]>,
     pub cubic: Option<[f64; 2]>,
 }
+#[derive(Debug, Deserialize, PartialEq)]
+struct Link {
+    ifindex: u32,
+    mtu: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct Identity {
+    boot: String,
+    links: Vec<Link>,
+}
+
+impl Identity {
+    fn matches(&self, boot: &str, links: &[Link]) -> bool {
+        !boot.is_empty() && self.boot == boot && self.links == links
+    }
+}
+
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Survey {
+    #[serde(default, skip_serializing)]
+    identity: Option<Identity>,
     pub time: u64,
     pub paths: Vec<Sample>,
 }
@@ -35,6 +55,21 @@ impl Survey {
                         .all(|v| v.is_finite() && *v > 0. && *v < 100000.)
             })
     }
+    fn current_links(&self, paths: &[Config]) -> Option<bool> {
+        let identity = self.identity.as_ref()?;
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let links = paths
+            .iter()
+            .map(|p| {
+                let path = format!("/sys/class/net/{}/ifindex", p.name);
+                let ifindex = u32::try_from(crate::telemetry::number(&path)?).ok()?;
+                let mtu = crate::telemetry::mtu(p)?;
+                (u64::from(ifindex) == crate::telemetry::number(&path)?)
+                    .then_some(Link { ifindex, mtu })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(identity.matches(boot.trim(), &links))
+    }
     pub fn load(paths: &[Config]) -> Self {
         let c = &paths[0];
         if c.service_checks == Some(false) || c.forward.is_empty() {
@@ -43,7 +78,7 @@ impl Survey {
         std::fs::read(crate::file(c, "capacity"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
-            .filter(|s| s.valid(paths, now()))
+            .filter(|s| s.valid(paths, now()) && s.current_links(paths) == Some(true))
             .unwrap_or_default()
     }
     pub fn alerts(&self, i: usize) -> Vec<String> {
@@ -134,6 +169,26 @@ pub fn split(s: &Survey, i: usize, j: usize, ca: f64, cb: f64) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn survey_identity_requires_same_boot_and_ordered_devices() {
+        let link = |ifindex, mtu| Link { ifindex, mtu };
+        let id = Identity {
+            boot: "boot-a".into(),
+            links: vec![link(10, 1476), link(11, 1456)],
+        };
+        assert!(id.matches("boot-a", &[link(10, 1476), link(11, 1456)]));
+        assert!(!id.matches("boot-b", &id.links));
+        assert!(!id.matches("boot-a", &[link(10, 1476), link(12, 1456)]));
+        assert!(!id.matches("boot-a", &[link(10, 1400), link(11, 1456)]));
+        assert!(!id.matches("boot-a", &[link(10, 1476)]));
+        let survey = Survey {
+            identity: Some(id),
+            ..Default::default()
+        };
+        assert!(!serde_json::to_string(&survey).unwrap().contains("boot-a"));
+        let legacy: Survey = serde_json::from_str(r#"{"time":1,"paths":[]}"#).unwrap();
+        assert_eq!(legacy.current_links(&[]), None);
+    }
     #[test]
     fn measured() {
         let mut s:Survey=serde_json::from_str(r#"{"time":100,"paths":[{"local":"192.0.2.1","remote":"192.0.2.2","inner":"10.1.1.1","peer":"10.1.1.2","gre":[800,800],"direct":[5000,900]}]}"#).unwrap();

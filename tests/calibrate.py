@@ -22,6 +22,10 @@ class TestCalibration(unittest.TestCase):
         self.health.write_text(json.dumps(self.h))
         self.out = self.root / "gre1.capacity"
         self.path = cal.tomllib.loads(self.cfg.read_text())
+        self.identity = {"boot":"a", "links":[{"ifindex":8,"mtu":1476}]}
+        fake = patch.object(cal, "identity", return_value=self.identity)
+        self.identify = fake.start()
+        self.addCleanup(fake.stop)
 
     def test_health(self):
         self.assertTrue(cal.ready(self.h, 130))
@@ -31,13 +35,42 @@ class TestCalibration(unittest.TestCase):
         self.assertFalse(cal.ready(dict(self.h, service={"paused":True}), 100))
 
     def test_cache(self):
-        self.out.write_text(json.dumps({"time":1, "paths":[self.path]}))
+        self.out.write_text(json.dumps({"time":1, "paths":[dict(self.path,gre=[1,2])], "identity":self.identity}))
         self.assertTrue(cal.fresh_survey(self.out,[self.path],self.h,1801))
         self.assertFalse(cal.fresh_survey(self.out,[self.path],dict(self.h,warnings=["loss"]),1801))
         self.assertFalse(cal.fresh_survey(self.out,[dict(self.path,peer="10.77.0.4")],self.h,10))
         self.assertFalse(cal.fresh_survey(self.out,[self.path],self.h,21601))
         self.out.write_text("invalid")
         self.assertFalse(cal.fresh_survey(self.out,[self.path],self.h,100))
+
+    def test_incomplete_cache_and_legacy(self):
+        cache = {"time":1, "paths":[self.path]}
+        self.out.write_text(json.dumps(cache))
+        self.assertFalse(cal.fresh_survey(self.out,[self.path],self.h,2))
+        cache["identity"] = self.identity
+        self.out.write_text(json.dumps(cache))
+        self.assertTrue(cal.fresh_survey(self.out,[self.path],self.h,1800))
+        self.assertFalse(cal.fresh_survey(self.out,[self.path],self.h,1801))
+        for bad in ([True,2], [0,2], [3], [1,1e9], None):
+            self.assertFalse(cal.valid_gre({"gre":bad}))
+
+    def test_cache_identity(self):
+        cache = {"time":1, "paths":[dict(self.path,gre=[1,2])], "identity":self.identity}
+        self.out.write_text(json.dumps(cache))
+        for changed in [dict(self.identity,boot="b"),
+                        dict(self.identity,links=[dict(ifindex=9,mtu=1476)]),
+                        dict(self.identity,links=[dict(ifindex=8,mtu=1400)])]:
+            self.identify.return_value = changed
+            self.assertFalse(cal.fresh_survey(self.out,[self.path],self.h,2))
+
+    @patch.object(cal, "measure")
+    def test_changed_during_measurement(self, measure):
+        self.out.write_text("previous")
+        self.identify.side_effect = [self.identity, dict(self.identity,boot="b")]
+        measure.return_value = [dict(self.path, gre=[20,10])]
+        with self.assertRaisesRegex(ValueError, "discarded"):
+            cal.main(self.cfg, self.root, True)
+        self.assertEqual(self.out.read_text(), "previous")
 
     @patch.object(cal, "measure")
     @patch.object(cal.subprocess, "run")

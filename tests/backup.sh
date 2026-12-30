@@ -95,6 +95,36 @@ PY
  ip netns exec "$a" python3 packaging/calibrate.py "$tmp/a.toml" "$tmp/left"
  wait "$listener"
  python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["paths"]; assert len(p)==2 and all(min(r["gre"]+r["direct"])>0 for r in p)' "$tmp/left/gre1.capacity"
+ # The daemon must accept a fresh measurement, then reject it after
+ # replacing just the IPv6 backup without changing its endpoints.
+ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
+ pid=$!
+ for i in {1..20}; do
+   A metrics > "$tmp/calibration-metrics"
+   if grep -qx 'grectl_capacity_weighting_available 1' "$tmp/calibration-metrics"; then break; fi
+   sleep .5
+ done
+ grep -x 'grectl_capacity_weighting_available 1' "$tmp/calibration-metrics"
+ backup_index=$(ip -n "$a" -o link show gre1_b | cut -d: -f1)
+ ip -n "$a" link del gre1_b
+ for i in {1..30}; do
+   A metrics > "$tmp/calibration-metrics"
+   if ip -n "$a" -o link show gre1_b > "$tmp/new-backup" 2>/dev/null && grep -qx 'grectl_capacity_weighting_available 0' "$tmp/calibration-metrics"; then break; fi
+   sleep .5
+ done
+ grep -x 'grectl_capacity_weighting_available 0' "$tmp/calibration-metrics"
+ new_index=$(ip -n "$a" -o link show gre1_b | cut -d: -f1)
+ test "$new_index" != "$backup_index"
+ ip netns exec "$a" ping -c1 -W2 -I gre1_b 10.77.1.2
+ A profile > "$tmp/recovered-profile"
+ python3 - "$tmp/recovered-profile" <<'PY'
+import json,sys
+report=json.load(open(sys.argv[1]))
+assert report["adaptive"]["survey"]["paths"]==[]
+PY
+ kill -TERM "$pid"
+ wait "$pid"
+ echo CAPACITY_INVALIDATION_PASS
  echo CALIBRATION_PASS
  A tunnel delete --confirm
  peer tunnel delete --confirm

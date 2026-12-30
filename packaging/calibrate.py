@@ -178,18 +178,47 @@ def ready(health, now):
             and (health.get("profile", {}).get("conntrack_pct") or 0) < 90)
 
 
+def identity(name, count):
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if not boot:
+        raise ValueError("Missing boot identity")
+    links = []
+    for i in range(count):
+        suffix = "" if i == 0 else "_b" if i == 1 else f"_{i}"
+        dev = Path("/sys/class/net") / (name + suffix)
+        idx = socket.if_nametoindex(dev.name)
+        mtu = int((dev / "mtu").read_text())
+        if idx != socket.if_nametoindex(dev.name) or mtu <= 0:
+            raise ValueError("Interface changed during calibration")
+        links.append(dict(ifindex=idx, mtu=mtu))
+    return dict(boot=boot, links=links)
+
+
+def valid_gre(row):
+    pair = row.get("gre")
+    return (isinstance(pair, list) and len(pair) == 2
+            and all(type(v) in (float, int) and 0 < v < 1e5 for v in pair))
+
+
 def fresh_survey(out, paths, health, now):
     try:
         prior = json.loads(out.read_text())
-        age = now - prior["time"]
+        if not isinstance(prior, dict) or not isinstance(prior["paths"], list):
+            return False
+        if prior.get("identity") != identity(paths[0]["name"], len(paths)):
+            return False
         if len(paths) != len(prior["paths"]):
             return False
+        age = now - prior["time"]
         for p, r in zip(paths, prior["paths"]):
+            if not isinstance(r, dict):
+                return False
             if any(ipaddress.ip_address(p[k]) != ipaddress.ip_address(r[k])
                    for k in ("local", "remote", "inner", "peer")):
                 return False
         distress = any(health.get("adaptive", {}).get("congested", [])) or health.get("warnings")
-        return 0 <= age < (1800 if distress else 21600)
+        incomplete = not all(valid_gre(r) for r in prior["paths"])
+        return 0 <= age < (1800 if distress or incomplete else 21600)
     except (OSError, KeyError, TypeError, ValueError):
         return False
 
@@ -236,10 +265,13 @@ def main(config, root, manual=False):
             if manual:
                 raise
         return
+    before = identity(name, len(paths))
     rows = measure(paths)
-    if any("gre" in r for r in rows) and config.read_text() == raw:
+    if before != identity(name, len(paths)) or config.read_text() != raw:
+        raise ValueError("Tunnel changed during calibration, discarded samples")
+    if len(rows) == len(paths) and any(valid_gre(r) for r in rows):
         tmp = out.with_suffix(".capacity.tmp")
-        tmp.write_text(json.dumps(dict(time=int(time.time()), paths=rows)))
+        tmp.write_text(json.dumps(dict(time=int(time.time()), paths=rows, identity=before)))
         tmp.replace(out)
     if manual:
         print(json.dumps(rows))
