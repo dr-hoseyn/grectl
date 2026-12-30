@@ -7,6 +7,25 @@ sudo grectl-setup tune
 sudo grectl-tune status
 ```
 
+## Effective resource report
+
+Run `grectl --json resources` for compact JSON. This packaged command does not require a configured tunnel. It does not write settings, run the optimizer, load a module or install anything. It shows the limits visible to the caller. A shell, the setup command and a systemd refresh service can run with different affinity or cgroup limits.
+
+| Field | How to interpret it |
+| --- | --- |
+| `allowed_cpus` | Linux logical CPU IDs in the current affinity mask. Gaps are normal. |
+| `quota_cores`, `cpu_budget` | Smallest visible CPU quota in core equivalents, then the smaller of this quota and the affinity count. A null quota means none was detected. |
+| `host_ram_mib` | MemTotal visible through procfs, in MiB. |
+| `memory_max_mib`, `memory_high_mib` | Lowest visible hard and high memory thresholds, including ancestors. A missing or unlimited threshold is null. |
+| `effective_ram_mib` | Minimum of reported total RAM and detected thresholds. The tuner conservatively treats the high threshold as a sizing budget. |
+| `auto_base_buffer_mib` | Base automatic TCP buffer ceiling per direction. Null means no automatic increase. Existing settings and later pressure adjustments can differ. |
+| `cpu_load_percent`, `auto_steering_candidates` | Recent loads keyed by Linux CPU ID and eligible IDs before the queue, profile and traffic checks. These are candidates, not an applied mask. |
+| `tcp_default`, `bbr_available` | Current TCP default and whether the kernel currently lists BBR. |
+
+For example, affinity to eight CPUs, a 1.5-core quota, 8 GiB of RAM and a 1 GiB high threshold give a budget of 1.5 cores and 1,024 MiB. Automatic buffer growth stays off. A quota does not identify specific cores. CPU IDs always come from affinity and the kernel's per-CPU samples.
+
+Core data requires a readable, recent daemon report. If the caller lacks access, try `sudo grectl resources`. An empty load map can also mean startup, a stale report, or a counter reset. A newly online CPU needs two comparable observations. The `adaptive.core_ids` and `adaptive.cores` arrays in the profile use matching positions. Unlabelled old samples are ignored for steering.
+
 ## Choosing a profile
 
 | Setup flag | Default TCP algorithm | TCP buffer ceilings | GRE receive processing |
@@ -31,7 +50,7 @@ Choose one of these commands. The second argument controls BBR. The helper loads
 - The installer first checks the active algorithms and tries tcp_bbr. If the module is missing it searches configured APT repositories for packages matching the running kernel. It inspects the package contents before installation, including the module's release path. It can reinstall an already installed kernel image package at the same version to restore missing files. It does not select a new kernel or reboot the host. A container, a restricted VPS, a kernel compiled without BBR or an unavailable package can prevent activation. Inspect warnings and verify with `sysctl net.ipv4.tcp_congestion_control`.
 - Auto checks its own CPU affinity, CPU quota, total RAM and visible cgroup v1/v2 limits including parent slices. The systemd timer rechecks every minute. It also samples managed GRE packet and drop counters. It cannot see limits hidden by a hypervisor. The helper uses the smaller target allowed by each column below. Only the maximum fields of tcp_rmem and tcp_wmem are adjusted. Throughput follows the memory column subject to the same minimum CPU requirement. These are starting points for testing. Monitor memory pressure under load. Existing larger limits and minimum/default fields stay intact.
 - Receive Packet Steering (RPS) uses the allowed CPU affinity mask on managed single-queue gre1 and backup interfaces when their mask is otherwise zero. It skips existing custom masks. NIC hardware queues, qdiscs, IRQ affinity, CPU isolation and unrelated interfaces are untouched. Cross-CPU work can reduce throughput or raise latency. After a kernel link recreation reapply the profile if necessary.
-- Run `sudo grectl-tune restore` to restore tracked values that still match the helper's changes and clear the boot profile. This leaves packages and kernel modules installed. The packaged uninstall script restores settings before removing the helper. Operator changes detected during restoration are preserved.
+- Run `sudo grectl-tune restore` to restore tracked values that still match the helper's changes and clear the boot profile. This leaves packages and kernel modules installed. The packaged uninstall script restores settings before removing the helper. Operator changes detected during restoration are preserved. The helper records the boot ID with each planned sysctl or XPS write so an interrupted run can still restore earlier changes from the same boot.
 
 ## Automatic buffer targets
 

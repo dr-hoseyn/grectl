@@ -1,5 +1,11 @@
 # Test and performance report
 
+## Release 0.7.8
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52689293062) tested 0bf1645. The amd64 package SHA-256 is `d426c397319db3c3d2b669f26429d71a70b6837167e76cc62b9159af89ff90e4` and the executable SHA-256 is `52dfa9dcded83b6022edee0d85718e86f076953119d47e9b8b39c8e13cd7f11f`.
+
+All 37 Rust and 26 Python tests passed. Before configuration, a transient systemd unit reported 15,983 MiB host RAM, a 1,024 MiB high threshold, a 2,048 MiB hard limit, and 1.5 CPU equivalents. The automatic budget was 1,024 MiB with no buffer increase. A separate taskset check reported only CPU 3. The suite also passed BBR activation and restore, downgrade and upgrade, MTU search, backup safety, UDP continuity and 10,000 live TCP connections in isolated Linux networking. This run did not measure WAN throughput.
+
 ## Release 0.7.7
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52687851808) builds cbb1a27. The amd64 package SHA-256 is `71cbe6be48b0a34d270ac72b0a71473f7056a681cd66b81342d372192ff21b07` and the executable SHA-256 is `83ac00f645c2fe509eb9b775cd90d61276b953fa62bc3d832fc5fd89dbfa5ac2`. The installation suite exercises upgrade from 0.7.6 and rollback to that release.
