@@ -52,6 +52,12 @@ Choose one of these commands. The second argument controls BBR. The helper loads
 - Receive Packet Steering (RPS) uses the allowed CPU affinity mask on managed single-queue gre1 and backup interfaces when their mask is otherwise zero. It skips existing custom masks. NIC hardware queues, qdiscs, IRQ affinity, CPU isolation and unrelated interfaces are untouched. Cross-CPU work can reduce throughput or raise latency. After a kernel link recreation reapply the profile if necessary.
 - Run `sudo grectl-tune restore` to restore tracked values that still match the helper's changes and clear the boot profile. This leaves packages and kernel modules installed. The packaged uninstall script restores settings before removing the helper. Operator changes detected during restoration are preserved. The helper records the boot ID with each planned sysctl or XPS write so an interrupted run can still restore earlier changes from the same boot.
 
+## Interrupted tuning
+
+During the same boot, the helper records the prior value and requested target before a write. It reads back the result. If the process stops in between, the next tuning or restore pass compares the live setting with the record. A previous successful adjustment remains recoverable even when a subsequent write never reached the kernel. A third value is treated as an external edit. A manual write identical to the expected value cannot be distinguished from the helper's own write.
+
+Device records are scoped to a boot and interface index. An interface with a different index does not inherit the previous device's settings. A temporary loss of access to a queue can leave a pending restore. Check the warning, the device alias and the availability of the indicated kernel file. Retry `sudo grectl-tune restore` if you intended to disable tuning. This operation restores all tracked settings it can safely change. Missing traffic counters alone do not prevent queue restoration. Restarting a host resets the scope of the records.
+
 ## Automatic buffer targets
 
 | Target per direction | Effective CPUs | RAM (MiB) |

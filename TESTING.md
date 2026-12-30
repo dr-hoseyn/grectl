@@ -1,5 +1,13 @@
 # Test and performance report
 
+## Release 0.7.10
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52695246648) tested 3d5ac48. The amd64 package SHA-256 is `9089490b6df185c809cc821db8d75694a68d112bf96e18f8ca4b5ff494f3c58c` and the executable SHA-256 is `c674c25ccf0abb79d91c9d0fa754b5076de0b370784a0c489d6ea5b90186f3e4`.
+
+All 37 Rust and 38 Python tests passed. In an isolated network namespace the test interrupted the tuner after an actual GRE queue write, before readback. Restore returned the queue length from 1,500 to 1,000. A separate run preserved the operator's 1,250 setting. The sysctl test used the namespace's IPv4 default TTL to check interruptions before and after a second write and preservation of an external change. XPS recovery used temporary files in unit tests.
+
+BBR activation, restore, upgrade and rollback with 0.7.9, MTU search, backup safety, UDP continuity and 10,000 live TCP connections passed. Local checks also exercised eight documented install and upgrade commands with valid and corrupted packages using simulated downloads, package management and privileged commands. No new WAN benchmark was run.
+
 ## Release 0.7.9
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52690572113) tested 0a9eb23. The amd64 package SHA-256 is `58151573e8990f2997c987fe5e4b5a8dde97c034d9d21ee8ffe1ecdb8fbae128` and the executable SHA-256 is `ad2695d2b00d0245bb75dec5289185ae0887aaab0b63ca92f16c8ca13c64419a`.
