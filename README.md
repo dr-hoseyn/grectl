@@ -1,12 +1,26 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.8.1)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.9.0)
+
+## Adaptive FOU in 0.9.0
+
+New installations with `--mode fou` and the FOU leg of `--mode auto` use adaptive pacing. Each host controls its **own transmit direction**. Ingress controls upload and the service host controls download. Native GRE keeps its previous behavior. Choose the same transport on both hosts. [WAN measurements and limitations](BENCHMARK-0.9.0.md)
+
+| Setup option | Effect on each FOU path |
+|---|---|
+| No rate option | Start at 40 Mbit/s with a 1000 Mbit/s ceiling |
+| `--fou-max-mbps 80` | Adapt within a lower ceiling |
+| `--fou-rate-mbps 40` | Fixed pacing as in 0.8.1 |
+
+Use only one rate option. Existing configurations retain their behavior. The setup helper writes `fou_max_mbps` only for adaptive paths. Do not mix it with `fou_rate_mbps`. Queue changes require Linux TBF and iproute2. An upgrade leaves existing fixed rates and unshaped paths unchanged. To migrate an existing path, recreate it in a maintenance window with the desired setting.
+
+The daemon uses real traffic. It does not generate continuous speed tests. Check `sudo grectl dashboard --once`, `sudo grectl profile` or `sudo grectl metrics` to see the local limit, stable rate, queue delay estimate and control state. Check both ends. A ceiling is shared across flows and is no guarantee of delivered application speed.
 
 ## FOU pacing in 0.8.1
 
 For a path that passes small probes yet stalls during TCP uploads, try `--mode fou --fou-rate-mbps 40` on **both** hosts at initial setup. With `--mode auto --fou-rate-mbps 40` only the FOU path is shaped. This is a per-device transmit ceiling in decimal Mbit/s. A slower ceiling can improve delivered throughput by smoothing bursts. Check [the measured tradeoff](BENCHMARK-0.8.1.md) before choosing a value.
 
-The installer writes `fou_rate_mbps = 40` alongside each `fou_port`. Accepted range is 1 to 10000. Omit the option for unshaped operation. The kernel needs `sch_tbf` and iproute2's `tc`. The manager adds a token bucket with a roughly one-packet burst and a 100 ms queue limit when creating the interface. It leaves physical interfaces, native GRE and existing queues alone. Inspect the active setting with `tc -s qdisc show dev gre1` (use `gre1_b` for the FOU leg of auto).
+The installer writes `fou_rate_mbps = 40` alongside each `fou_port`. Accepted range is 1 to 10000. In 0.9.0, omitting the rate at setup selects adaptive pacing. The kernel needs `sch_tbf` and iproute2's `tc`. The manager adds a token bucket with a roughly one-packet burst and a 100 ms queue limit when creating the interface. It leaves physical interfaces, native GRE and existing queues alone. Inspect the active setting with `tc -s qdisc show dev gre1` (use `gre1_b` for the FOU leg of auto).
 
 An upgrade preserves existing configuration. To trial the same setting on an existing FOU device with default noqueue and inner MTU up to 1464, use `sudo tc qdisc add dev gre1 root tbf rate 40mbit burst 1514 latency 100ms` at each end. This is temporary. Only undo a queue you added yourself, after confirming it is still the same queue, with `sudo tc qdisc del dev gre1 root`. To persist the setting, plan a controlled tunnel recreation with the rate in the new config. A running manager does not overwrite manual queue changes.
 
@@ -34,16 +48,16 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.1/grectl_0.8.1_amd64.deb -o grectl.deb; echo 'b50efce1ccdda643aba2e66e6e9d9f598a7e60f94b869316c924048f75dccd06  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.9.0/grectl_0.9.0_amd64.deb -o grectl.deb; echo 'cc61a3d9ff92fc225a412bcf4c48275205bd2031adc04628471f381ee7e4b45f  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.1/grectl_0.8.1_amd64.deb -o grectl.deb; echo 'b50efce1ccdda643aba2e66e6e9d9f598a7e60f94b869316c924048f75dccd06  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.9.0/grectl_0.9.0_amd64.deb -o grectl.deb; echo 'cc61a3d9ff92fc225a412bcf4c48275205bd2031adc04628471f381ee7e4b45f  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 From a healthy packaged installation of v0.6.0 or later run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.8.1; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' 'b50efce1ccdda643aba2e66e6e9d9f598a7e60f94b869316c924048f75dccd06  0.8.1.deb' | sha256sum -c -; dpkg-deb -x 0.8.1.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.8.1.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.9.0; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' 'cc61a3d9ff92fc225a412bcf4c48275205bd2031adc04628471f381ee7e4b45f  0.9.0.deb' | sha256sum -c -; dpkg-deb -x 0.9.0.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.9.0.deb 0.5.0.deb)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
@@ -150,7 +164,7 @@ The path score blends the existing latency cost with a weighted penalty for rela
 
 ### Balancing new connections
 
-The default is single-path forwarding with automatic failover. Add `--balance` to the ingress setup command alongside `--backup` to enable adaptive selection of two paths. On an existing installation set top-level `balance = true` in the ingress TOML and run `sudo grectl config validate && sudo grectl config reload`. No corresponding option is needed on the service host. Use the same backup order on both sides.
+The default is single-path forwarding with automatic failover. Add `--balance` to the ingress setup command alongside `--backup` or `--mode auto` to enable adaptive selection of two paths. On an existing installation set top-level `balance = true` in the ingress TOML and run `sudo grectl config validate && sudo grectl config reload`. No corresponding option is needed on the service host. Use the same backup order on both sides.
 
 The ingress uses nftables random selection in the NAT prerouting hook. Conntrack remembers a flow's NAT binding. Only new connections receive new weights. Each weight is a statistical target, and one large transfer can dominate bytes on a path. After warmup, the manager ranks eligible paths using recent loss, delay, congestion and optional UDP echo observations. Three consistent proposals and a 30-second hold limit weight changes. Path failure can override that hold. The ordinary active path remains the fallback if no split is eligible. A change of active path can reset weights. Existing flows on a broken path may need to reconnect.
 

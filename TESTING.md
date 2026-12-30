@@ -1,5 +1,14 @@
 # Test and performance report
 
+## Release 0.9.0
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52708284223) passed at 59a072b. The package SHA-256 is `cc61a3d9ff92fc225a412bcf4c48275205bd2031adc04628471f381ee7e4b45f` and the executable SHA-256 is `05e53464a85422a4cab25db7173181a5c9b0e471032cee232d1d8f27ebd8536f`. The [WAN report](BENCHMARK-0.9.0.md) covers the receiver-side rates for the actual Linux executable and the limits of that comparison.
+
+- 46 Rust and 50 Python tests passed on Linux, including trial rollback, cooldown, idle behavior, maximum rate and missing TCP counters.
+- Namespace tests covered manual replacement of an adaptive queue setting, automatic failover, IPv6 transport, mixed backups, UDP continuity and 10,000 live TCP connections. The package tests covered both roles, fixed-rate recovery, upgrade from 0.8.1 and rollback.
+- A separate isolated namespace pair on one host established two FOU paths over a virtual link, using ceilings of 55 and 30 Mbit/s. The manager reported initial limits of 40 and 30 and selected equal new-flow weights. This verifies selecting a split and distinct queue limits. The experiment cannot establish the gain from two independent WAN links.
+- Local checks exercised 20 setup preview cases for both roles and validated the generated configurations. Eight published command lines accepted the package fixture and rejected a corrupted copy with privileged commands simulated.
+
 ## Release 0.8.1
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52706216176) tested f555b85. All 44 Rust and 49 Python tests passed. Packaged setup verified a 40 Mbit/s TBF queue after simulated link loss on both the service FOU primary and the ingress auto FOU backup. Upgrade from 0.8.0 and rollback, all four FOU namespace scenarios, UDP continuity and 10,000 live TCP connections passed. Local setup previews also checked 12 combinations of role, mode and rate, including invalid rates and native-only rejection.

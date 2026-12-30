@@ -1,5 +1,18 @@
 # Host performance settings
 
+## Per-path FOU controller in 0.9.0
+
+A new adaptive device gets its own TBF queue with handle `9a00:`. The controller reads the kernel's transmitted byte count, backlog and drops each monitor cycle. It uses the interval between samples and the actual queue limit. It does not interpret queued bytes as delivered application throughput. A successful increase means the queue sustained load without the configured warning signals.
+
+- After two samples at or above 68% utilization with no pressure, try a 25% increase rounded up, capped at the configured maximum. Require two further loaded samples for confirmation. A trial that falls below 42% utilization returns to the previous stable limit. Traffic ending during a trial can also cause that rollback.
+- Pressure includes failed echo, a rise above 1.4 times the recent delay floor plus 12 ms, estimated drop pressure or excessive backlog. Sustained pressure under load reduces a confirmed rate by 20% with a floor of 5 Mbit/s or the lower user ceiling. The cooldown after backoff lasts 45 seconds. Host TCP counters can reinforce an existing signal, but cannot attribute every retransmission to a particular tunnel.
+- Burst allowance follows the inner MTU with 50 bytes of headroom and a minimum of 1514 bytes. At a rate change, the queue latency parameter is 75% of the measured delay floor, bounded to 35–100 ms. Existing background DF checks, MTU recovery and routed MSS adjustment continue per path.
+- The private `.pace` record includes the last queue settings, endpoint identity and stable rate. On link recreation a matching record up to 24 hours old supplies the initial rate. A normal service restart keeps the live queue. Changed interface identity, queue options or hierarchy pause control. The manager leaves external changes intact.
+
+For complete and comparable calibration samples, the capacity score assigns 30 points each to download and upload deficits, 15 to loss, 10 to measured upload retransmissions, 10 to delay and 5 to jitter. A short Linux TCP_INFO structure or a small upload leaves the retransmission term unavailable. The score is combined with existing service, congestion and recovery checks.
+
+For two independently routed FOU links, use `--mode fou --backup <other-peer-address>` on both hosts and add `--balance` only on ingress. Configure matching endpoint order and permit the corresponding UDP ports. A host considers one or two active paths out of up to nine candidates. Adaptive FOU sharing needs two CPU cores below 95% load and a healthy queue. The scheduler avoids new splits during backoff. Separate addresses alone cannot establish that the routes have independent capacity. A single flow stays on one path.
+
 The Debian package includes a separate host helper. Run the following on each configured package host to reapply the automatic profile.
 
 ```bash
