@@ -1,5 +1,13 @@
 # Test and performance report
 
+## Release 0.7.13
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52699350308) tested 5f5c13e. The amd64 package SHA-256 is `385049feab5af057ade1ab9ccf885d1044ba905c06eac0dfcf358e05418d0da0` and the executable SHA-256 is `ead9e19cf0920c13c36264ba4b5e3d062bd7cbdb477bb3617461978a44f953a8`.
+
+All 42 Rust and 41 Python tests passed. A namespace test measured an IPv4 primary and an IPv6 backup, verified that the daemon accepted the survey, and removed only the ingress backup. The replacement answered a ping with the same endpoints and a new interface index (11 instead of 10). The capacity availability gauge changed from 1 to 0 and the profile no longer contained the old samples. Unit tests covered a changed boot, an MTU mismatch, incomplete samples and changes during measurement.
+
+The workflow also verified packaged automatic calibration, upgrade and rollback with 0.7.12, UDP continuity and 10,000 live TCP connections. No new WAN benchmark was run.
+
 ## Release 0.7.12
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52697981262) tested ccdf86c. The amd64 package SHA-256 is `93ed8618f64ca5a8a1e7590e857fa298a42ed26b7ff057ab3994efc913ff500b` and the executable SHA-256 is `05b181489b187dda99c88b000af4b5d0507fb48afc45914f6c1bf9c42be90aff`.
