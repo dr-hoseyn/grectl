@@ -45,7 +45,11 @@ impl History {
                 .unwrap_or_default();
             let avg = &mut self.hours[i][hour];
             h.hourly_ms.push(*avg);
-            if let Some(ms) = r[i] {
+            if h.path_errors.get(i).is_some_and(Option::is_some) {
+                // Skipped probes provide no evidence about packet delivery.
+                self.misses[i] = 0;
+                self.slow[i] = 0;
+            } else if let Some(ms) = r[i] {
                 self.misses[i] = 0;
                 let base = avg.unwrap_or(ms);
                 self.slow[i] = if ms > base * 1.35 + 10. {

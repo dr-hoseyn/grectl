@@ -77,8 +77,14 @@ struct PathMonitor {
     adaptive: adaptive::Engine,
 }
 impl PathMonitor {
-    fn tick(&mut self, c: &Config, path: &Path, h: &mut Health) -> Result<()> {
-        let paths = c.paths();
+    fn new(c: &Config) -> Result<Self> {
+        Ok(Self {
+            sampler: telemetry::Sampler::new(c)?,
+            ..Self::default()
+        })
+    }
+    fn tick(&mut self, paths: &[Config], path: &Path, h: &mut Health) -> Result<()> {
+        let c = &paths[0];
         let threshold = c.failures.unwrap_or(3);
         let results = thread::scope(|scope| {
             let jobs = paths
@@ -106,8 +112,8 @@ impl PathMonitor {
         ensure!(i < paths.len(), "invalid active index");
         h.active = i;
         h.using_backup = i > 0;
-        h.adaptive.survey = capacity::Survey::load(c);
-        self.history.update(c, &paths, &results, h);
+        h.adaptive.survey = capacity::Survey::load(paths);
+        self.history.update(c, paths, &results, h);
         if paths.len() > 1 && !c.forward.is_empty() {
             if let Some((next, reason)) = self.selector.choose(i, &results, h, threshold, now()) {
                 switch(c, path, next, None)?;
@@ -140,14 +146,14 @@ impl PathMonitor {
         {
             event("mtu_probe_error", &e.to_string())
         }
-        self.sampler.capture(c, h);
+        self.sampler.capture(paths, h);
         h.profile.alerts.extend(h.adaptive.survey.alerts(i));
         for k in capacity::conflicts(&h.adaptive.survey, &h.adaptive.observed) {
             h.profile
                 .alerts
                 .push(format!("probe_below_traffic_path_{k}"));
         }
-        let next = self.adaptive.step(c, h, &results, share);
+        let next = self.adaptive.step(paths, h, &results, share);
         if next != share {
             switch(c, path, i, next)?;
             event("split_changed", &format!("{next:?}"));
@@ -156,7 +162,7 @@ impl PathMonitor {
         Ok(())
     }
 }
-fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
+fn daemon(c: Config, cfg: &Path, path: &Path) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let reload = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
@@ -171,7 +177,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
         started: now(),
         ..Default::default()
     };
-    let mut monitor = PathMonitor::default();
+    let mut monitor = PathMonitor::new(&c)?;
     let mut retry = Instant::now();
     let mut strikes = 0u32;
     let mut last_change = None;
@@ -184,27 +190,30 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
     let mut gate = Instant::now();
     let report = file(&c, "health");
     event("start", &c.name);
+    let mut paths = c.into_paths();
     while !stop.load(Ordering::Relaxed) {
         if reload.swap(false, Ordering::Relaxed) {
             let candidate = Config::read(cfg).and_then(|v| {
-                ensure!(v.name == c.name, "cannot rename via reload");
+                ensure!(v.name == paths[0].name, "cannot rename via reload");
+                let next_monitor = PathMonitor::new(&v)?;
                 reconcile(&v, path)?;
-                Ok(v)
+                Ok((v, next_monitor))
             });
             match candidate {
-                Ok(v) => {
-                    c = v;
-                    monitor = PathMonitor::default();
+                Ok((v, next_monitor)) => {
+                    paths = v.into_paths();
+                    monitor = next_monitor;
                     h.adaptive = Default::default();
                     h.service = Default::default();
                     h.service_paths.clear();
                     dirty = true;
-                    event("reloaded", &c.name);
+                    event("reloaded", &paths[0].name);
                     retry = Instant::now();
                 }
                 Err(e) => event("reload_rejected", &e.to_string()),
             }
         }
+        let c = &paths[0];
         if events.as_ref().is_some_and(|s| s.changed()) {
             dirty = true;
         }
@@ -225,8 +234,8 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             gate = cycle + Duration::from_secs(1);
             audit = cycle + Duration::from_secs(if h.netlink { 20 } else { 4 });
             let mut errors = vec![None];
-            for b in c.alternates() {
-                let applied = reconcile(&b, &file(&b, "json"));
+            for b in &paths[1..] {
+                let applied = reconcile(b, &file(b, "json"));
                 if !first && matches!(&applied, Ok(true)) {
                     h.last_recovery = now();
                     h.recoveries += 1;
@@ -241,7 +250,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             h.backup_error = errors.iter().flatten().next().cloned();
             let was_down = h.path_errors.first().is_some_and(Option::is_some);
             h.path_errors = errors;
-            match reconcile(&c, path) {
+            match reconcile(c, path) {
                 Ok(changed) => {
                     h.error = None;
                     if changed {
@@ -267,7 +276,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
                         }
                     }
                 }
-                Err(_) if primary_disabled(&c, path).unwrap_or(false) => {
+                Err(_) if primary_disabled(c, path).unwrap_or(false) => {
                     h.error = None;
                     h.path_errors[0] = Some(format!("{} administratively down", c.name));
                 }
@@ -304,7 +313,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
             h.latency_ms = None;
             h.state = "conflict_or_error".into()
         } else {
-            if let Err(e) = monitor.tick(&c, path, &mut h) {
+            if let Err(e) = monitor.tick(&paths, path, &mut h) {
                 h.error = Some(e.to_string());
                 h.state = "switch_error".into();
                 event("switch_error", &e.to_string());
@@ -324,7 +333,7 @@ fn daemon(mut c: Config, cfg: &Path, path: &Path) -> Result<()> {
     }
     h.state = "stopped".into();
     save(&report, &h)?;
-    event("stopped_preserving_network", &c.name);
+    event("stopped_preserving_network", &paths[0].name);
     Ok(())
 }
 fn execute() -> Result<()> {

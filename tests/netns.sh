@@ -95,10 +95,12 @@ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
 sleep 2
 A health
+A profile | grep '"port": 8443'
 sed -i s/8443/8444/ "$tmp/a.toml"
 kill -HUP "$pid"
 sleep 2
 ip netns exec "$u" python3 tests/echo.py 8444
+A profile | grep '"port": 8444'
 ip -n "$a" link del gre1
 sleep 6
 A health

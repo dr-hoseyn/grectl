@@ -58,6 +58,8 @@ fn cpu() -> Option<(u64, u64)> {
 #[derive(Default)]
 pub struct Sampler {
     last: Option<(u64, u64)>,
+    // Exclusive end offset and last target port for each sorted TCP range.
+    targets: Vec<(usize, u16)>,
     cursor: usize,
     drops: u64,
     repeat: bool,
@@ -65,7 +67,25 @@ pub struct Sampler {
     epoch: Option<Instant>,
 }
 impl Sampler {
-    pub fn capture(&mut self, c: &Config, h: &mut Health) {
+    pub fn new(c: &Config) -> Result<Self> {
+        let mut sampler = Self::default();
+        if c.service_checks != Some(false) {
+            let mut end = 0;
+            for m in c.mappings()?.into_iter().filter(|m| m.proto == "tcp") {
+                let span = m.end - m.start;
+                end += usize::from(span) + 1;
+                sampler.targets.push((end, m.dest + span));
+            }
+        }
+        Ok(sampler)
+    }
+    fn target(&self) -> Option<u16> {
+        let slot = self.cursor % self.targets.last()?.0;
+        let (end, last) = self.targets[self.targets.partition_point(|&(end, _)| end <= slot)];
+        Some(last - (end - slot - 1) as u16)
+    }
+    pub fn capture(&mut self, paths: &[Config], h: &mut Health) {
+        let c = &paths[0];
         let p = &mut h.profile;
         let current = cpu();
         p.cpu_pct = current.zip(self.last).and_then(|((total, idle), (a, b))| {
@@ -98,8 +118,7 @@ impl Sampler {
         }
         let timestamp = self.epoch.get_or_insert_with(Instant::now).elapsed();
         h.adaptive.observed.clear();
-        let drops = c
-            .paths()
+        let drops = paths
             .iter()
             .enumerate()
             .map(|(i, d)| {
@@ -114,7 +133,7 @@ impl Sampler {
             p.alerts.push("tunnel_drops".into())
         }
         self.drops = drops;
-        h.mtu = c.paths().iter().map(mtu).collect();
+        h.mtu = paths.iter().map(mtu).collect();
         if c.forward.is_empty()
             || h.checked.saturating_sub(h.service.checked) < if self.repeat { 3 } else { 15 }
         {
@@ -135,24 +154,7 @@ impl Sampler {
             return;
         }
         // One explicitly configured TCP destination per round, no payload.
-        let Ok(maps) = c.mappings() else { return };
-        let choices: Vec<_> = maps.iter().filter(|m| m.proto == "tcp").collect();
-        let total: usize = choices
-            .iter()
-            .map(|m| usize::from(m.end - m.start) + 1)
-            .sum();
-        if total == 0 {
-            return;
-        }
-        let mut slot = self.cursor % total;
-        for m in choices {
-            let width = usize::from(m.end - m.start) + 1;
-            if slot >= width {
-                slot -= width;
-                continue;
-            }
-            let port = m.dest + slot as u16;
-            let paths = c.paths();
+        if let Some(port) = self.target() {
             let tests = std::thread::scope(|scope| {
                 let jobs = paths
                     .iter()
@@ -189,9 +191,42 @@ impl Sampler {
             h.service_paths = tests.iter().map(|x| x.0).collect();
             svc.port = Some(port);
             (svc.ok, svc.connect_ms) = tests[h.active];
-            break;
         }
     }
+}
+#[test]
+fn targets_follow_input_ports_wrap_and_translate() {
+    let mut c: Config = toml::from_str(include_str!("../examples/iran.toml")).unwrap();
+    c.forward[0].targets = Some(vec!["65535".into()]);
+    c.forward.reverse();
+    let mut sampler = Sampler::new(&c).unwrap();
+    for (slot, port) in [65535, 8080, 20000, 20001, 20002, 65535]
+        .into_iter()
+        .enumerate()
+    {
+        sampler.cursor = slot;
+        assert_eq!(sampler.target(), Some(port));
+    }
+    c.service_checks = Some(false);
+    assert_eq!(Sampler::new(&c).unwrap().target(), None);
+    c.service_checks = Some(true);
+    for f in &mut c.forward {
+        f.protocol = "udp".into();
+    }
+    assert_eq!(Sampler::new(&c).unwrap().target(), None);
+}
+#[test]
+fn wide_range_uses_one_entry() {
+    let mut c: Config = toml::from_str(include_str!("../examples/iran.toml")).unwrap();
+    c.forward.truncate(1);
+    c.forward[0].ports = vec!["3000-65535".into()];
+    c.forward[0].targets = None;
+    let mut sampler = Sampler::new(&c).unwrap();
+    assert_eq!(sampler.targets.len(), 1);
+    sampler.cursor = 62535;
+    assert_eq!(sampler.target(), Some(65535));
+    sampler.cursor += 1;
+    assert_eq!(sampler.target(), Some(3000));
 }
 fn udp_replies(c: &Config) -> Option<Vec<u64>> {
     let raw = run(
@@ -261,7 +296,8 @@ fn pair(v: Option<[f64; 2]>) -> String {
     v.map_or_else(|| "-".into(), |[rx, tx]| format!("{rx:.2}/{tx:.2}"))
 }
 pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
-    let mut prev: Vec<Option<[u64; 4]>> = vec![None; c.paths().len()];
+    let paths = c.paths();
+    let mut prev: Vec<Option<[u64; 4]>> = vec![None; paths.len()];
     let mut last = Instant::now();
     let mut first = true;
     let mut sockets = [None; 2];
@@ -338,7 +374,7 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
         }
         if let Ok(data) = fs::read(crate::root().join("queues.state")) {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data) {
-                for p in c.paths() {
+                for p in &paths {
                     if let Some(action) = v[&p.name]["action"].as_str() {
                         println!("{} last optimization {}", p.name, action)
                     }
@@ -351,7 +387,7 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             }
         }
         println!("    PATH             RX Mb/s  TX Mb/s   RTT ms  JITTER    LOSS    MTU    DROPS");
-        for (i, p) in c.paths().iter().enumerate() {
+        for (i, p) in paths.iter().enumerate() {
             let Some(v) = counters(p) else {
                 prev[i] = None;
                 println!("   {:15} counters unavailable", p.name);

@@ -35,14 +35,15 @@ impl Survey {
                         .all(|v| v.is_finite() && *v > 0. && *v < 100000.)
             })
     }
-    pub fn load(c: &Config) -> Self {
+    pub fn load(paths: &[Config]) -> Self {
+        let c = &paths[0];
         if c.service_checks == Some(false) || c.forward.is_empty() {
             return Self::default();
         }
         std::fs::read(crate::file(c, "capacity"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
-            .filter(|s| s.valid(&c.paths(), now()))
+            .filter(|s| s.valid(paths, now()))
             .unwrap_or_default()
     }
     pub fn alerts(&self, i: usize) -> Vec<String> {

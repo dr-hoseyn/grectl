@@ -16,6 +16,7 @@ A metrics | grep -Fx 'grectl_path_blocked{path="primary"} 1'
 ip -n "$a" -j link show gre1 | python3 -c 'import json,sys; assert "UP" not in json.load(sys.stdin)[0]["flags"]'
 ip netns exec "$u" python3 tests/echo.py 8443 10.77.1.1
 
+if A profile | grep -E 'gre1 (no_return_traffic|possible_one_way_or_filtered_echo)'; then exit 1; fi
 # Metrics must still work without an IPv4 route to the primary endpoint.
 ip -n "$a" route del 198.51.100.2 dev wan
 A metrics | grep -E '^grectl_path_bytes_total\{path="backup",direction="rx"\} [1-9]'

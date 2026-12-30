@@ -169,13 +169,13 @@ fn record(c: &Config, h: &Health, t: u64) -> anyhow::Result<()> {
 impl Engine {
     pub fn step(
         &mut self,
-        c: &Config,
+        paths: &[Config],
         h: &mut Health,
         r: &[Option<f64>],
         share: Option<(usize, u8)>,
     ) -> Option<(usize, u8)> {
         let t = now();
-        let paths = c.paths();
+        let c = &paths[0];
         self.data.push_back((t, r.to_vec()));
         if let Some(port) = c.udp_echo_port.filter(|_| {
             !c.forward.is_empty() && !h.service.paused && c.service_checks != Some(false)

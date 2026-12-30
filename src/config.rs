@@ -161,9 +161,11 @@ impl Config {
         self.alternates().into_iter().next()
     }
     pub fn paths(&self) -> Vec<Self> {
-        std::iter::once(self.clone())
-            .chain(self.alternates())
-            .collect()
+        self.clone().into_paths()
+    }
+    pub fn into_paths(self) -> Vec<Self> {
+        let backups = self.alternates();
+        std::iter::once(self).chain(backups).collect()
     }
     pub fn alternates(&self) -> Vec<Self> {
         self.backup
@@ -184,7 +186,16 @@ impl Config {
                 backup: None,
                 forward: vec![],
                 routes: vec![],
-                ..self.clone()
+                management_ports: self.management_ports.clone(),
+                mtu: self.mtu,
+                key: self.key,
+                ttl: self.ttl,
+                tos: self.tos,
+                interval: self.interval,
+                failures: self.failures,
+                service_checks: self.service_checks,
+                balance: self.balance,
+                udp_echo_port: self.udp_echo_port,
             })
             .collect()
     }
@@ -236,7 +247,7 @@ impl Config {
                 }
             }
         }
-        out.sort_by_key(|r| (r.proto.clone(), r.start));
+        out.sort_unstable_by(|a, b| a.proto.cmp(&b.proto).then(a.start.cmp(&b.start)));
         for w in out.windows(2) {
             ensure!(
                 w[0].proto != w[1].proto || w[0].end < w[1].start,
