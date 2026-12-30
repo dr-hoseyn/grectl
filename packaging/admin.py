@@ -221,9 +221,10 @@ def apply_candidate(old, new):
         call("grectl", "-c", str(candidate), "config", "validate")
         if not (root / "gre1.setup").exists():
             raise ValueError("Requires packaged setup")
-        if not good() and (not saved.exists() or new != saved.read_bytes()):
+        healthy = good(health())
+        if not healthy and (not saved.exists() or new != saved.read_bytes()):
             raise ValueError("Current tunnel must be healthy before edits")
-        if good():
+        if healthy:
             atomic(saved, old)
         before = tomllib.loads(old.decode())
         after = tomllib.loads(new.decode())
@@ -250,7 +251,7 @@ def apply_candidate(old, new):
                     x["protocol"] in ("tcp", "both") for x in after.get("forward", [])
                 )
                 if (
-                    good()
+                    good(h)
                     and h["checked"] > start
                     and matches(after)
                     and (
@@ -286,9 +287,8 @@ def matches(after):
     return True
 
 
-def good():
-    h = health()
-    return h["state"] == "healthy" and time.time() - h["checked"] < 70 and not h.get("error")
+def good(h):
+    return h["state"] == "healthy" and 0 <= time.time() - h["checked"] < 70 and not h.get("error")
 
 
 def manage(choice):
@@ -397,7 +397,7 @@ def verify_service(version, prior):
         time.sleep(1)
         try:
             h = health()
-            if h.get("started", 0) < started or h.get("checked", 0) < started or not good():
+            if h.get("started", 0) < started or h.get("checked", 0) < started or not good(h):
                 continue
             if h.get("backup_error") and not prior.get("backup_error"):
                 continue
@@ -411,7 +411,7 @@ def verify_service(version, prior):
 
 
 def transaction(candidate, previous):
-    if not (root / "gre1.setup").exists() or not good():
+    if not (root / "gre1.setup").exists() or not good(health()):
         raise ValueError("A healthy packaged installation is required")
     old = get("grectl", "--version").strip()
     for deb in (previous, candidate):
@@ -422,6 +422,8 @@ def transaction(candidate, previous):
     version = get("dpkg-deb", "-f", str(candidate), "Version").strip()
     call("dpkg", "--compare-versions", version, "gt", old)
     prior = health()
+    if not good(prior):
+        raise ValueError("Tunnel health changed during upgrade preparation")
     backup = root / "upgrade"
     backup.mkdir(mode=0o700, exist_ok=True)
     data = cfg.read_bytes()

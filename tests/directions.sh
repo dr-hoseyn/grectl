@@ -81,4 +81,35 @@ with patch.object(t,"features",return_value={}):
         assert t.read(length)==("1250" if manual else "1000")
         assert not (t.ROOT/"queues.state").exists()
 print("QUEUE_RECOVERY_PASS")
+
+# A namespace-local scalar exercises the same journal as TCP settings.
+# Avoid changing host-wide buffers or congestion control in this fault test.
+import json
+t.STATE=t.ROOT/"performance.state"
+ttl=Path("/proc/sys/net/ipv4/ip_default_ttl")
+initial=t.read(ttl)
+first,second,manual=[str(v) for v in range(60,64) if str(v)!=initial][:3]
+write=Path.write_text
+for stage in ("before","after","manual"):
+    state={}
+    t.update(state,str(ttl),first,"test")
+    def interrupt(path,value,*args,**kwargs):
+        if path!=ttl:
+            return write(path,value,*args,**kwargs)
+        if stage!="before":
+            write(path,value)
+        if stage=="manual":
+            write(path,manual+"\n")
+        raise KeyboardInterrupt
+    with patch.object(Path,"write_text",interrupt):
+        try:
+            t.update(state,str(ttl),second,"test")
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("fault injection missed sysctl write")
+    t.restore(json.loads(t.STATE.read_text()))
+    assert t.read(ttl)==(manual if stage=="manual" else initial)
+    write(ttl,initial+"\n")
+print("SYSCTL_RECOVERY_PASS")
 PY

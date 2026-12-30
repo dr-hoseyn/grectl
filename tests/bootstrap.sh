@@ -15,7 +15,7 @@ ip -n installtest addr add 192.0.2.1/24 dev wan
 ip -n installtest addr add 2001:db8:20::1/64 dev wan nodad
 mkdir "$drop"
 printf '[Service]\nNetworkNamespacePath=/run/netns/installtest\n' > "$drop/network.conf"
-deb=grectl_0.7.9_amd64.deb
+deb=grectl_0.7.10_amd64.deb
 (cd target && sha256sum --strict -c "$deb.sha256")
 cp "target/$deb" "$tmp/bad.deb"
 printf 'x' >> "$tmp/bad.deb"

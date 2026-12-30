@@ -512,19 +512,43 @@ def current_boot(state, boot):
     return {key: entry for key, entry in state.items() if entry.get("boot") == boot}
 
 
+def reconcile_writes(state):
+    """Resolve interrupted updates before calculating new targets."""
+    for key, entry in list(state.items()):
+        if "before" not in entry:
+            continue
+        path = Path(key)
+        try:
+            if index(path) != entry["index"]:
+                del state[key]
+                continue
+            current = normalized(path, read(path))
+        except FileNotFoundError:
+            if entry["index"] is not None and not path.parents[2].exists():
+                del state[key]
+                continue
+            raise
+        if current == normalized(path, entry["before"]):
+            if normalized(path, entry["initial"]) == current:
+                del state[key]
+                continue
+            entry["set"] = entry["before"]
+        elif current != normalized(path, entry["set"]):
+            print("Preserving external change:", key, file=sys.stderr)
+        del entry["before"]
+
+
 def update(state, key, target, boot):
     path = Path(key)
     current = read(path)
     old = state.get(key)
-    if old and normalized(path, current) != normalized(path, old["set"]):
-        if not (
-            path.name == "rps_cpus"
-            and normalized(path, current) == "0x0"
-            and old.get("index") != index(path)
-        ):
-            print("Preserving external change:", key)
-            return
+    idx = index(path)
+    if old and old.get("index") != idx:
+        del state[key]
         old = None
+    if old and normalized(path, current) != normalized(path, old["set"]):
+        print("Preserving external change:", key, file=sys.stderr)
+        return
     if normalized(path, current) == normalized(path, target):
         return
     if not old and path.name in ("rps_cpus", "xps_cpus") and normalized(path, current) != "0x0":
@@ -533,23 +557,21 @@ def update(state, key, target, boot):
     state[key] = {
         "initial": old["initial"] if old else current,
         "set": target,
-        "index": index(path),
+        "index": idx,
         "boot": boot,
+        "before": current,
     }
-    # Persist ownership before touching the kernel, even if a later update fails.
+    # Keep both the last confirmed value and the target until readback.
     save(STATE, state)
-    try:
-        path.write_text(target + "\n")
-        if normalized(path, read(path)) != normalized(path, target):
-            raise OSError("kernel did not accept requested value")
-    except OSError:
-        if old:
-            state[key] = old
-        else:
-            del state[key]
-        save(STATE, state)
-        raise
-    print(key, current, "->", read(path))
+    if index(path) != idx or normalized(path, read(path)) != normalized(path, current):
+        raise OSError("setting changed before update")
+    path.write_text(target + "\n")
+    actual = read(path)
+    if index(path) != idx or normalized(path, actual) != normalized(path, target):
+        raise OSError("kernel did not confirm requested value")
+    del state[key]["before"]
+    save(STATE, state)
+    print(key, current, "->", actual)
 
 
 def index(path):
@@ -559,19 +581,29 @@ def index(path):
 
 
 def restore(state, keep=()):
+    reconcile_writes(state)
     failed = []
     for key, entry in list(state.items()):
         if key in keep:
             continue
         path = Path(key)
         try:
-            if path.exists() and index(path) == entry.get("index"):
-                if normalized(path, read(path)) == normalized(path, entry["set"]):
+            if index(path) == entry.get("index"):
+                current = normalized(path, read(path))
+                if current == normalized(path, entry["set"]):
                     path.write_text(entry["initial"] + "\n")
-                    print("Restored", key, read(path))
-                else:
+                    actual = read(path)
+                    if normalized(path, actual) != normalized(path, entry["initial"]):
+                        raise OSError("kernel did not confirm restore of " + key)
+                    print("Restored", key, actual)
+                elif current != normalized(path, entry["initial"]):
                     print("Preserving external change:", key)
             del state[key]
+        except FileNotFoundError as exc:
+            if entry.get("index") is not None and not path.parents[2].exists():
+                del state[key]
+            else:
+                failed.append(str(exc))
         except OSError as exc:
             failed.append(str(exc))
     save(STATE, state)
@@ -684,6 +716,7 @@ def conntrack_target(state, ram, base=Path("/proc/sys/net/netfilter")):
 
 
 def apply(profile, bbr, state, boot, refresh=False):
+    reconcile_writes(state)
     report = resources()
     cpus, capacity, ram = report["allowed_cpus"], report["cpu_budget"], report["effective_ram_mib"]
     cap = limits(profile, capacity, ram)

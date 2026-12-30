@@ -25,18 +25,37 @@ class Tests(unittest.TestCase):
         self.old = Path("examples/iran.toml").read_bytes()
         self.new = self.old.replace(b"8443", b"8444")
         adm.cfg.write_bytes(self.old)
+        clock = patch.object(adm, "time")
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+        self.clock.time.return_value = 1000
         self.h = {
-            "checked": int(adm.time.time()) + 1,
+            "checked": 1000,
             "state": "healthy",
-            "service": {"ok": True, "checked": int(adm.time.time()) + 1},
+            "service": {"ok": True, "checked": 1000},
         }
         for name, value in [("health", self.h), ("matches", True), ("call", None)]:
             p = patch.object(adm, name, return_value=value)
             p.start()
             self.addCleanup(p.stop)
-        t = patch.object(adm.time, "sleep")
-        t.start()
-        self.addCleanup(t.stop)
+        def tick(seconds):
+            self.clock.time.return_value += seconds
+            self.h["checked"] = self.clock.time.return_value
+            self.h["service"]["checked"] = self.clock.time.return_value
+        self.clock.sleep.side_effect = tick
+
+    def test_expired_or_future_health(self):
+        for timestamp in (930, 1001):
+            self.h["checked"] = timestamp
+            with self.assertRaisesRegex(ValueError, "healthy"):
+                adm.apply_candidate(self.old, self.new)
+            self.assertEqual(adm.cfg.read_bytes(), self.old)
+            self.assertFalse(adm.saved.exists())
+
+    def test_single_snapshot_per_decision(self):
+        adm.apply_candidate(self.old, self.new)
+        self.assertEqual(adm.health.call_count, 2)
+
 
     def test_connections(self):
         config = {"inner":"10.77.0.2","peer":"10.77.0.1",
@@ -62,14 +81,14 @@ class Tests(unittest.TestCase):
         old.write_bytes(b"old")
         new.write_bytes(b"new")
         with (
-            patch.object(adm, "get", side_effect=["0.7.8", "grectl", "grectl", "0.7.8", "0.7.9"]),
+            patch.object(adm, "get", side_effect=["0.7.9", "grectl", "grectl", "0.7.9", "0.7.10"]),
             patch.object(
                 adm, "verify_service", side_effect=[RuntimeError("new failed"), None]
             ) as healthcheck,
         ):
             with self.assertRaises(RuntimeError):
                 adm.transaction(new, old)
-            self.assertEqual([x.args[0] for x in healthcheck.call_args_list], ["0.7.9", "0.7.8"])
+            self.assertEqual([x.args[0] for x in healthcheck.call_args_list], ["0.7.10", "0.7.9"])
         self.assertIn("--allow-downgrades", adm.call.call_args.args)
         self.assertEqual((adm.root / "upgrade" / "gre1.toml").read_bytes(), self.old)
         self.assertEqual((adm.root / "upgrade" / "previous.deb").read_bytes(), b"old")

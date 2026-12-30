@@ -311,6 +311,78 @@ class Tests(unittest.TestCase):
             t.restore(recovered)
             self.assertEqual(t.read(cc), "cubic")
 
+    def test_interrupted_second_update(self):
+        for phase in ("before", "after", "operator"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as d, \
+                 patch.object(t, "STATE", Path(d) / "state"):
+                path = Path(d) / "tcp_wmem"
+                key = str(path)
+                path.write_text("1 2 3")
+                state = {}
+                t.update(state, key, "1 2 4", "a")
+                write = Path.write_text
+
+                def interrupt(target, value, *args, **kwargs):
+                    if target != path:
+                        return write(target, value, *args, **kwargs)
+                    if phase != "before":
+                        write(target, value)
+                    if phase == "operator":
+                        write(target, "1 2 9")
+                    raise KeyboardInterrupt
+
+                with patch.object(Path, "write_text", interrupt), self.assertRaises(KeyboardInterrupt):
+                    t.update(state, key, "1 2 5", "a")
+                disk = json.loads(t.STATE.read_text())
+                self.assertEqual(disk[key]["before"], "1 2 4")
+                t.restore(disk)
+                self.assertEqual(t.read(path), "1 2 9" if phase == "operator" else "1 2 3")
+
+    def test_failed_readback_after_write(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(t, "STATE", Path(d) / "state"):
+            path = Path(d) / "cc"
+            path.write_text("cubic")
+            with patch.object(t, "read", side_effect=["cubic", "cubic", OSError("readback")]), \
+                 self.assertRaisesRegex(OSError, "readback"):
+                t.update({}, str(path), "bbr", "a")
+            self.assertEqual(t.read(path), "bbr")
+            disk = json.loads(t.STATE.read_text())
+            t.restore(disk)
+            self.assertEqual(t.read(path), "cubic")
+
+    def test_restore_retry_missing_xps_and_recreated_device(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(t, "STATE", Path(d) / "state"):
+            base = Path(d) / "gre1"
+            path = base / "queues/tx-0/xps_cpus"
+            path.parent.mkdir(parents=True)
+            idx = base / "ifindex"
+            idx.write_text("1")
+            path.write_text("0")
+            state = {}
+            t.update(state, str(path), "1", "boot")
+            path.unlink()
+            with self.assertRaisesRegex(SystemExit, "Restore incomplete"):
+                t.restore(state)
+            self.assertIn(str(path), json.loads(t.STATE.read_text()))
+            idx.write_text("2")
+            path.write_text("1")
+            t.restore(state)
+            self.assertEqual(t.read(path), "1")
+            self.assertFalse(state)
+
+    def test_unconfirmed_restore_retry(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(t, "STATE", Path(d) / "state"):
+            path = Path(d) / "cc"
+            path.write_text("cubic")
+            state = {}
+            t.update(state, str(path), "bbr", "a")
+            with patch.object(t, "read", side_effect=["bbr", "bbr"]), self.assertRaises(SystemExit):
+                t.restore(state)
+            self.assertIn(str(path), json.loads(t.STATE.read_text()))
+            t.restore(state)
+            self.assertFalse(state)
+            self.assertEqual(t.read(path), "cubic")
+
     def test_restore_and_operator_changes(self):
         with tempfile.TemporaryDirectory() as d:
             t.STATE = Path(d) / "state"
