@@ -1,5 +1,13 @@
 # Test and performance report
 
+## Release 0.7.9
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52690572113) tested 0a9eb23. The amd64 package SHA-256 is `58151573e8990f2997c987fe5e4b5a8dde97c034d9d21ee8ffe1ecdb8fbae128` and the executable SHA-256 is `ad2695d2b00d0245bb75dec5289185ae0887aaab0b63ca92f16c8ca13c64419a`.
+
+All 37 Rust and 30 Python tests passed. The directional test sent 1,024 UDP datagrams through GRE between two Linux network namespaces. It replayed kernel counter deltas at fixed 20 ms intervals, with offload discovery disabled and CPU steering excluded to isolate queue length. Only the sender reported TX pressure and only the receiver reported RX pressure. The sender's actual kernel queue length changed from 1,000 to 1,500 and returned to 1,000 on the first quiet interval. Both directions left the active state on the second quiet interval.
+
+BBR activation and restore, downgrade and upgrade with 0.7.8, MTU search, backup safety, UDP continuity and 10,000 live TCP connections also passed. The fixed intervals test decisions and rollback. This run did not measure WAN speed.
+
 ## Release 0.7.8
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52689293062) tested 0bf1645. The amd64 package SHA-256 is `d426c397319db3c3d2b669f26429d71a70b6837167e76cc62b9159af89ff90e4` and the executable SHA-256 is `52dfa9dcded83b6022edee0d85718e86f076953119d47e9b8b39c8e13cd7f11f`.
