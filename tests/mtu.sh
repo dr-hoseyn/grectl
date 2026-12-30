@@ -59,6 +59,16 @@ PY
   wait "$pid"
   A apply
   ip -n "$a" link show gre1 | grep "mtu $expected "
+  ready="$tmp/ready-$expected"
+  ip netns exec "$b" python3 tests/mtu-transfer.py server "$expected" "$ready" &
+  listener=$!
+  for i in {1..100}; do
+    if [[ -f $ready ]]; then break; fi
+    sleep .05
+  done
+  test -f "$ready"
+  ip netns exec "$u" python3 tests/mtu-transfer.py client "$expected" "$ready"
+  wait "$listener"
   A tunnel delete --confirm
 done
 
