@@ -23,6 +23,16 @@ A healthy active path can coexist with errors in `profile.path_errors`. `grectl_
 
 Confirmed deletion runs ownership checks on every configured path before the first removal. It repeats checks for each path during removal. A concurrent edit or kernel failure during that phase can still leave partial state.
 
+## Missing echo replies
+
+A missed ICMP probe still increases the loss counters. The selector waits for the configured failure threshold before an outage decision. If the active path is eligible for service checks, the ingress attempts a fresh 650 ms TCP connect on the same configured destination port across eligible paths. It prefers the port used in the current outage, then a previously successful scheduled port, then the current rotation target. It verifies the peer route and the local address of a successful socket. A previously observed handshake alone cannot keep a path active.
+
+- If the active path succeeds, it remains active and quality switching pauses for 30 seconds. The usual split policy may still reduce the share of paths with high echo loss.
+- If the active check fails and an alternate answers ICMP, normal emergency selection applies. If all echo probes fail, a switch with reason `tcp_outage` requires two matching comparisons 3–12 seconds apart on the same port, with the same active path failing and the same alternative succeeding both times.
+- The check is skipped for blocked paths, when service checks are disabled, when no TCP target exists, when an explicit UDP echo target is configured or when measured conntrack use reaches 90%. Under these conditions ordinary echo-based failover remains available.
+
+The `outage_tcp` record identifies the path that was active **before** the decision. A list of confirmed alternative indexes is provided in `confirmed`. The root `active` field identifies the resulting path. A successful check during an echo outage produces `tcp_reachable` with `grectl_tcp_reachable_without_echo 1` and `grectl_probe_success 0`. Check the stale flag and timestamps. The scheduled `service` report has its own timestamp. A TCP handshake does not prove that the application returned data or that UDP is usable.
+
 ## MTU discovery
 
 With no fixed MTU, the daemon checks a full-size IPv4 echo with DF and a small control echo after a failure. Two size failures with successful small probes on the same saved link start a read-only search. It tests multiples of eight from 576 up to, but excluding, the current MTU. A search sends at most 15 size probes, including a recheck at the original size and a second success at the selected size. Results older than 15 seconds are discarded. The worker cannot configure the network.

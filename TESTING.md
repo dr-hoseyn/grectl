@@ -1,5 +1,17 @@
 # Test and performance report
 
+## Release 0.7.6
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52686489088) builds 2f3fdd3. The amd64 package SHA-256 is `1321d891c2b94bf79a9b7e52b82a7c97ae5688140e006444953df95dff85ef16` and the executable SHA-256 is `1928c2a3fba040f4feeeec27c87ab9e4574e7a769a46dff5a76351f9411c66f4`. The installation test upgrades from 0.7.5 and exercises a downgrade to that release. The MTU comparison still uses a separate pinned 0.7.4 package.
+
+### Echo loss and TCP reachability
+
+Run `sudo bash tests/netns.sh backup-icmp` on a disposable Linux host with the release binary in `target/release/grectl`. The client and two tunnel endpoints use isolated network namespaces. The primary uses IPv4 and the backup uses IPv6. The test drops ICMP echo requests arriving through the primary and expects `tcp_reachable`, a zero ICMP success metric, no change of active path and successful forwarded TCP and UDP requests. It then blocks backup echo requests and all primary input. A switch requires two failed TCP attempts on the active path and two successes on the same alternative and destination. The source address as seen by the service checks which path carried the new connections. Finally the test restores echo and checks that the degraded status clears.
+
+Unit tests exercise old evidence, mismatched ports, unknown results, confirmation timing and loss accounting. This scenario does not test application errors behind a listening socket, ISP filtering, preservation of existing NAT bindings during an outage or WAN throughput.
+
+The release run passed 34 Rust and 22 Python tests plus the namespace suite, including 10,000 live TCP connections. With primary echo filtered, port 8443 accepted connections on both paths and the switch count stayed at zero. With both echo paths filtered and the primary blocked, the TCP results were false and true respectively. The confirmed target was index 1. After removing the filters the state returned to healthy on path 1 with one switch in total.
+
 ## Release 0.7.5
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52685052626) builds commit 353368d. The amd64 package SHA-256 is `5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9` and the executable SHA-256 is `58e295942efd7d6a2fabc30139e07efbcc86c39af3767798c9f8fa4f7803191e`. The reload test starts with a 60-second interval, switches the monitored destination from 8443 to 8444 and requires a fresh service report within 30 short polling attempts. An earlier run exposed a race between this report and the next scheduled check. The daemon now schedules a check as soon as it accepts a reload.

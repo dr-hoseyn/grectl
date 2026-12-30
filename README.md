@@ -1,6 +1,6 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.5)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.6)
 
 ## One command per server
 
@@ -10,16 +10,16 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.5/grectl_0.7.5_amd64.deb -o grectl.deb; echo '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.6/grectl_0.7.6_amd64.deb -o grectl.deb; echo '1321d891c2b94bf79a9b7e52b82a7c97ae5688140e006444953df95dff85ef16  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.5/grectl_0.7.5_amd64.deb -o grectl.deb; echo '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.6/grectl_0.7.6_amd64.deb -o grectl.deb; echo '1321d891c2b94bf79a9b7e52b82a7c97ae5688140e006444953df95dff85ef16  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 From a healthy packaged installation of v0.6.0 or later run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.5; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  0.7.5.deb' | sha256sum -c -; dpkg-deb -x 0.7.5.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.5.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.6; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '1321d891c2b94bf79a9b7e52b82a7c97ae5688140e006444953df95dff85ef16  0.7.6.deb' | sha256sum -c -; dpkg-deb -x 0.7.6.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.6.deb 0.5.0.deb)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
@@ -33,6 +33,12 @@ bash setup.sh iran --local 192.0.2.1 --peer 198.51.100.2 --backup-local 2001:db8
 ## Version 0.7
 
 Run `sudo grectl dashboard` for per-interface RX/TX from the local host's perspective, the target split, conntrack use, per-core CPU load, kernel errors and congestion indicators. Do not add WAN and GRE byte counts together. The same payload can appear on both. `sudo grectl profile` reports RTT and loss windows of 10, 60 and 900 seconds. Short windows containing very few samples can be noisy. `sudo grectl history` returns JSON summaries stored once per minute in 168 rotating UTC hour files under /var/lib/grectl. A restart resets the in-memory windows. Empty periods have no records.
+
+### When ping fails but TCP still works in 0.7.6
+
+On ingress the manager now checks one configured TCP destination on eligible paths after repeated echo loss. If the active path still accepts the connection, grectl keeps it active and reports `tcp_reachable`. When no path answers ping, a switch requires the same alternative to succeed twice while the active path fails twice on the same TCP port. See `sudo grectl profile` under `outage_tcp`. The usual `health` command still exits with code 2 while echo is missing.
+
+This test opens a connection without sending application data, normally every three seconds while echo loss continues. It can appear in service logs. Set top-level `service_checks = false` for sensitive services. UDP-only configurations and configurations with an explicit UDP echo port do not use this fallback. A handshake on one TCP port cannot verify the other services. [Decision rules](OPERATIONS.md#missing-echo-replies).
 
 ### Background MTU search in 0.7.5
 
@@ -112,7 +118,7 @@ inner = "10.77.1.1"
 peer = "10.77.1.2"
 ```
 
-In run mode the ingress checks all configured paths in parallel. Three consecutive misses by default and a responding alternate path trigger emergency switching, even during cooldown. For slower degradation the base score uses the latest 12 samples using mean RTT in ms + twice the mean absolute change between successful RTTs + 5 per percentage point of loss. For routing, an isolated miss receives a reduced weight of 0.5 per percentage point. Raw loss remains visible. Switching requires at least eight samples on each path, three consecutive wins, no higher loss and a score improvement above both 25% and 15 points. After a switch, quality decisions pause for 30 seconds. Primary can win again within 5% plus two points of the backup score.
+In run mode the ingress checks all configured paths in parallel. Three consecutive misses by default and a responding alternate path can trigger emergency switching even during cooldown, subject to the TCP check above. For slower degradation the base score uses the latest 12 samples using mean RTT in ms + twice the mean absolute change between successful RTTs + 5 per percentage point of loss. For routing, an isolated miss receives a reduced weight of 0.5 per percentage point. Raw loss remains visible. Switching requires at least eight samples on each path, three consecutive wins, no higher loss and a score improvement above both 25% and 15 points. After a switch, quality decisions pause for 30 seconds. Primary can win again within 5% plus two points of the backup score.
 
 Only new forwarded flows switch. Existing TCP sessions may need to reconnect and UDP flows may retain a NAT mapping until timeout. Allow GRE on both paths and ICMP between both inner pairs. Use the packaged menu for backup changes or remove the instance using its original config before reapplying.
 
