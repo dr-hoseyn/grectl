@@ -20,7 +20,7 @@ BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دار
 
 [جزئیات پروفایل‌ها و روش مقایسه](PERFORMANCE.md)
 
-دستور هر سمت یک بستهٔ ثابت Debian را از [نسخهٔ ۰٫۷٫۴](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.4) دانلود می‌کند، مقدار SHA-256 را قبل از نصب بررسی می‌کند و مشخصات بسته را نشان می‌دهد. سپس APT بسته و وابستگی‌ها را نصب می‌کند و دستیار محلی `grectl-setup` اجرا می‌شود. هیچ اسکریپت دانلودی مستقیماً به پوسته ارسال نمی‌شود. اگر سازمان شما دانلود یا نصب را محدود کرده، از روش تأییدشدهٔ مدیر سیستم استفاده کنید.
+دستور هر سمت یک بستهٔ ثابت Debian را از [نسخهٔ ۰٫۷٫۵](https://github.com/dr-hoseyn/grectl/releases/tag/v0.7.5) دانلود می‌کند، مقدار SHA-256 را قبل از نصب بررسی می‌کند و مشخصات بسته را نشان می‌دهد. سپس APT بسته و وابستگی‌ها را نصب می‌کند و دستیار محلی `grectl-setup` اجرا می‌شود. هیچ اسکریپت دانلودی مستقیماً به پوسته ارسال نمی‌شود. اگر سازمان شما دانلود یا نصب را محدود کرده، از روش تأییدشدهٔ مدیر سیستم استفاده کنید.
 
 برای اجرای بدون پرسش، گزینه‌های نمونهٔ پایین صفحه را در همان دستور اصلی بلافاصله بعد از نام نقش و قبل از پرانتز پایانی قرار دهید. برای دیدن تنظیمات قبل از اعمال، `--print` را در همان محل اضافه کنید. در این صورت بسته نصب می‌شود اما شبکه تغییر نمی‌کند. بعد از بررسی، فقط دستور محلی را بدون `--print` اجرا کنید.
 
@@ -36,9 +36,17 @@ BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دار
 - شمارش پاسخ‌های UDP برای هر مسیر خودکار است. فقط اگر سرویس اختصاصی UDP echo دارید که داده را عیناً برمی‌گرداند، `--udp-echo-port PORT` را در سمت ایران اضافه کنید. شمارهٔ پورت داخلی سرویس را بنویسید. سرویس‌های معمولی UDP برای این آزمون مناسب نیستند.
 - ارتقای بعدی از نسخهٔ ۰٫۶ با `sudo grectl update` انجام می‌شود. ارتقا به نصب بسته‌ای سالم و دسترسی به گیت‌هاب نیاز دارد. قبل از نصب، برنامه هش هر دو بسته را بررسی می‌کند و فایل تنظیمات و بستهٔ قبلی را در `/var/lib/grectl/upgrade` نگه می‌دارد. در صورت شکست بررسی سلامت، برای برگشت به بستهٔ قبلی تلاش می‌کند. در صورت تغییر هم‌زمان تنظیمات، برگشت خودکار متوقف می‌شود.
 
+### تنظیم خودکار MTU در ۰٫۷٫۵
+
+اگر پینگ معمولی جواب می‌دهد ولی انتقال فایل یا باز شدن بعضی سایت‌ها گیر می‌کند، با `sudo grectl profile` وضعیت هر دو سرور را بررسی کنید. در فهرست `mtu` عدد اول اندازهٔ بستهٔ مسیر اصلی و عددهای بعدی مربوط به بکاپ‌ها هستند. مقدار `true` در خانهٔ متناظر `mtu_searching` یعنی جست‌وجوی اندازهٔ کوچک‌تر هنوز در جریان است یا نتیجه در انتظار بررسی است.
+
+برنامه حین جست‌وجو، سلامت تونل را بررسی می‌کند. اندازه‌ها مضرب ۸ بایت هستند. اندازهٔ پیشنهادی باید دو بار جواب بدهد و اندازهٔ قبلی همچنان ناموفق باشد. اگر آدرس یا رابط تغییر کند، برنامه قبل از اعمال نتیجه آن را دوباره بررسی می‌کند. تعیین دستی `mtu` در فایل تنظیمات، جست‌وجوی خودکار را غیرفعال می‌کند.
+
+محدودیت پینگ در شبکه یا از دست رفتن تصادفی بسته‌ها می‌تواند روی نتیجه اثر بگذارد. برای مشاهدهٔ اثر تغییر روی MSS، یک اتصال TCP تازه باز کنید.
+
 ### پایش فهرست‌های بزرگ پورت در ۰٫۷٫۴
 
-برنامه هنگام شروع و بعد از پذیرش تنظیمات جدید، فهرست مسیرها و بازه‌های مقصد TCP را آماده می‌کند. در هر نوبت پایش، یک پورت مقصد به‌ترتیب انتخاب می‌شود. حتی یک بازهٔ بزرگ مثل `3000-65535` فقط یک ورودی در فهرست پایش لازم دارد. نتیجهٔ مثبت یک نوبت، سلامت همهٔ پورت‌ها را تأیید نمی‌کند. برای دیدن آخرین پورت بررسی‌شده و نتیجهٔ آن، در خروجی `sudo grectl profile` بخش `service` را ببینید.
+برنامه هنگام شروع و بعد از پذیرش تنظیمات جدید، فهرست مسیرها و بازه‌های مقصد TCP را آماده می‌کند. در هر نوبت پایش، یک پورت مقصد به‌ترتیب انتخاب می‌شود. حتی یک بازهٔ بزرگ مثل `3000-65535` فقط یک ورودی در فهرست پایش لازم دارد. نتیجهٔ مثبت یک نوبت، سلامت همهٔ پورت‌ها را تأیید نمی‌کند. از نسخهٔ ۰٫۷٫۵ پس از پذیرش تنظیمات تازه، بررسی سرویس بدون انتظار برای پایان فاصلهٔ پایش قبلی شروع می‌شود. برای دیدن آخرین پورت بررسی‌شده و نتیجهٔ آن، در خروجی `sudo grectl profile` بخش `service` را ببینید.
 
 وقتی برنامه به دلیل تغییر دستی رابط، مسیری را از پایش کنار می‌گذارد، دیگر بابت همان بررسی‌های انجام‌نشده هشدار «ترافیک برگشتی دیده نشد» نمی‌دهد. دلیل کنار گذاشتن مسیر در `path_errors` باقی می‌ماند.
 
@@ -106,7 +114,7 @@ BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دار
 ## ۱. سرور خارج
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.4/grectl_0.7.4_amd64.deb -o grectl.deb; echo '8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.5/grectl_0.7.5_amd64.deb -o grectl.deb; echo '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 ```
 
 آدرس اصلی **ایران** و در صورت تمایل آدرس بکاپ **ایران** را وارد کنید. برای صرف‌نظر از بکاپ، ورودی دوم را خالی بگذارید. تا پیش از نصب سمت دیگر، خطای دسترسی به همتا طبیعی است.
@@ -114,7 +122,7 @@ BBR روی اتصال‌های جدید TCP محلی کل سرور اثر دار
 ## ۲. سرور ایران
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.4/grectl_0.7.4_amd64.deb -o grectl.deb; echo '8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.5/grectl_0.7.5_amd64.deb -o grectl.deb; echo '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 آدرس اصلی **خارج**، آدرس بکاپ **خارج** و قواعد انتقال پورت را وارد کنید. نمونهٔ زیر TCP پورت ۴۴۳ را به ۸۴۴۳ و بازهٔ ۸۰۰۰ تا ۸۱۰۰ را برای هر دو پروتکل با همان شماره‌ها منتقل می‌کند.
@@ -131,9 +139,9 @@ tcp:443:8443,both:8000-8100
 
 ```bash
 # خارج
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.4/grectl_0.7.4_amd64.deb -o grectl.deb; echo '8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign --peer 192.0.2.1 --backup 2001:db8::1)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.5/grectl_0.7.5_amd64.deb -o grectl.deb; echo '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign --peer 192.0.2.1 --backup 2001:db8::1)
 # ایران
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.4/grectl_0.7.4_amd64.deb -o grectl.deb; echo '8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran --peer 198.51.100.2 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.7.5/grectl_0.7.5_amd64.deb -o grectl.deb; echo '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran --peer 198.51.100.2 --backup 2001:db8::2 --ports tcp:443:8443,both:8000-8100)
 ```
 
 برای بکاپ IPv4، دو آدرس بکاپ را با IPv4 جایگزین کنید. اگر فقط خارج یک IPv4 دوم دارد، در دستور خارج همان IP اصلی ایران را برای `--backup` و IP دوم خارج را برای `--backup-local` تعیین کنید. در ایران IP دوم خارج را به `--backup` بدهید. برای نصب بدون بکاپ گزینهٔ `--backup` را از هر دو دستور حذف کنید. برای پیش‌نمایش، `--print` را اضافه کنید. پیش‌نمایش فایل را نمی‌نویسد و به Python 3 و iproute2 نیاز دارد.
@@ -171,7 +179,7 @@ sudo grectl metrics
 برای ارتقا از نسخهٔ بسته‌ای سالم ۰٫۶ و بالاتر به آخرین نسخه، ابتدا روی سرور خارج و سپس روی ایران `sudo grectl update` را اجرا کنید. برای ارتقای نصب بسته‌ای سالم ۰٫۵، دستور زیر را روی هر دو سرور اجرا کنید. تنظیمات قبلی حفظ و سرویس مدیریت تونل دوباره اجرا می‌شود.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.4; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13  0.7.4.deb' | sha256sum -c -; dpkg-deb -x 0.7.4.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.4.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.7.5; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  0.7.5.deb' | sha256sum -c -; dpkg-deb -x 0.7.5.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.7.5.deb 0.5.0.deb)
 ```
 
 فایل تنظیمات در `/etc/grectl/gre1.toml` قرار دارد. اجرای دوبارهٔ نصب‌کننده با تنظیمات متفاوت متوقف می‌شود. برای تغییر پورت‌ها، ابتدا `sudo grectl config backup` بزنید، فایل را ویرایش کنید و سپس `sudo grectl config validate && sudo grectl config reload` را اجرا کنید. نتیجه را در گزارش سرویس ببینید.

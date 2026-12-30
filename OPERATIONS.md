@@ -23,6 +23,14 @@ A healthy active path can coexist with errors in `profile.path_errors`. `grectl_
 
 Confirmed deletion runs ownership checks on every configured path before the first removal. It repeats checks for each path during removal. A concurrent edit or kernel failure during that phase can still leave partial state.
 
+## MTU discovery
+
+With no fixed MTU, the daemon checks a full-size IPv4 echo with DF and a small control echo after a failure. Two size failures with successful small probes on the same saved link start a read-only search. It tests multiples of eight from 576 up to, but excluding, the current MTU. A search sends at most 15 size probes, including a recheck at the original size and a second success at the selected size. Results older than 15 seconds are discarded. The worker cannot configure the network.
+
+While a confirmation or search is pending, the daemon requests a one-second monitoring interval. This is a scheduling target. The initial probes and the five-minute ceiling retry still run in the daemon. A failed reachability check cancels the pending search. On acceptance the daemon checks configuration, local budget, saved snapshot, live link identity, peer address and peer route. A path change with identical local properties can still escape detection. The search assumes a stable size threshold. Random loss or ICMP filtering can bias the result downward.
+
+The metric `grectl_path_mtu_searching` is one while a search is pending. A zero value alone does not establish that the current MTU works. Compare the MTU with an actual service transfer and with `grectl diagnose`, which probes the local ceiling. Existing TCP sessions may retain the MSS negotiated during their handshake.
+
 ## Diagnosis
 
 - **Connection not working:** Compare the on-host address with local, check the outer route, protocol 47 in both directions and provider support. The examples assume directly addressable IPv4 endpoints. Do not treat successful public ICMP as a GRE test.

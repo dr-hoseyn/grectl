@@ -1,5 +1,24 @@
 # Test and performance report
 
+## Release 0.7.5
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52685052626) builds commit 353368d. The amd64 package SHA-256 is `5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9` and the executable SHA-256 is `58e295942efd7d6a2fabc30139e07efbcc86c39af3767798c9f8fa4f7803191e`. The reload test starts with a 60-second interval, switches the monitored destination from 8443 to 8444 and requires a fresh service report within 30 short polling attempts. An earlier run exposed a race between this report and the next scheduled check. The daemon now schedules a check as soon as it accepts a reload.
+
+The final build passed 31 Rust tests, 22 Python tests, package installation, downgrade, upgrade, the 10,000-connection test and the network suite. The first log line showing port 8444 followed the reload event by about 37 ms on this runner. The final paired run reproduced the MTU and TCP_MAXSEG values below. The old and new times to the learned MTU were 6.64 s and 6.27 s respectively, with longest healthy report gaps of 3.46 s and 1.45 s.
+
+### Background MTU search
+
+The [paired transfer run](https://github.com/dr-hoseyn/grectl/actions/runs/52684626470) tested the MTU implementation at fa1a033 before the independent reload scheduling fix. The test used the checksum-verified 0.7.4 Debian package and the candidate on the same pair of Linux namespaces, in that order. On the service host, nftables dropped incoming IPv4 ICMP packets longer than 1,199 bytes on the GRE link. This simulates a size threshold for discovery. The rule does not drop TCP packets. The client opened a fresh connection through the ingress translation from port 443 to 8443. Both ends read TCP_MAXSEG and verified an 8 MiB payload in each direction.
+
+| One paired run | 0.7.4 | Background search |
+| --- | ---: | ---: |
+| Learned MTU in bytes | 1,024 | 1,192 |
+| TCP_MAXSEG on both sockets in bytes | 972 | 1,140 |
+| Time to first report with learned MTU | 6.68 s | 6.28 s |
+| Longest gap between healthy reports while learning | 3.50 s | 1.49 s |
+
+The report file was polled every 40 ms with a one-second monitoring interval. The test also verifies persistence after reapply and preservation of a manual MTU change during search. The separate quality test uses a 1,410-byte ICMP limit and checks a learned MTU of 1,408 with a TCP MSS option at most 1,368. These tests do not establish WAN throughput, long-term reliability or performance under random loss.
+
 ## Release 0.7.4
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52683080015) builds commit a16eff5. The amd64 package SHA-256 is `8cbeb7b009de860ab0428a9ad2597728383fed9eaaf692e236a8a55ba1c9ca13` and the executable SHA-256 is `aa65ea46a9b1005522bec586f44fce9851d0194546eae71e004ba0f9b183bad3`. The upgrade test deliberately fails verification after installation, recovers 0.7.3 and then installs 0.7.4. The reload test checks the monitored TCP destination before and after the change from 8443 to 8444. The backup test also checks that a manually disabled interface does not cause a false no-return warning.
