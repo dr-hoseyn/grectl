@@ -193,6 +193,20 @@ def respond(paths):
                 return
 
 
+def upload_retransmits(data):
+    # Linux TCP_INFO. Older kernels may return a shorter structure.
+    try:
+        info = data.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 160)
+        if len(info) >= 160:
+            retrans = struct.unpack_from("=I", info, 100)[0]
+            segments = struct.unpack_from("=I", info, 156)[0]
+            if segments >= 32:
+                return min(100., 100. * retrans / segments)
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
 def measure(paths):
     rates = []
     with socket.create_connection((paths[0]["peer"], PORT), 2,
@@ -215,6 +229,10 @@ def measure(paths):
                         data.sendall(token)
                         send(data)
                         down = receive(data)
+                        if key == "gre":
+                            retry = upload_retransmits(data)
+                            if retry is not None:
+                                row["upload_retrans_pct"] = retry
                 except OSError:
                     pass
                 up, = struct.unpack("!d", exact(ctl, 8))

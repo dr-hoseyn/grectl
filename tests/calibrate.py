@@ -62,6 +62,17 @@ class TestCalibration(unittest.TestCase):
                          round((cal.LIMIT-65536)*8e-6/.001,4))
         self.assertEqual(self.receive([(.01,65536)]*64), 52.4288)
 
+    @patch.object(cal.socket, "TCP_INFO", 11, create=True)
+    def test_upload_retransmits(self):
+        sock = Mock()
+        sock.getsockopt.return_value = bytes(104)
+        self.assertIsNone(cal.upload_retransmits(sock))
+        buf = bytearray(160)
+        cal.struct.pack_into("=I",buf,100,5)
+        cal.struct.pack_into("=I",buf,156,100)
+        sock.getsockopt.return_value = buf
+        self.assertEqual(cal.upload_retransmits(sock),5.)
+
     def test_closed_send_socket(self):
         sock = Mock()
         sock.send.return_value = 0

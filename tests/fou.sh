@@ -52,6 +52,15 @@ for mode in fou auto v6 mixed; do
       ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
       pid=$!
       sleep 2
+      A metrics | grep 'grectl_fou_tx_limit_mbps.* 40'
+      ip netns exec "$a" tc qdisc change dev gre1_b root handle 9a00: tbf rate 25mbit burst 1514 latency 100ms
+      for i in {1..12}; do
+        if A profile | grep -q 'pacing_paused_path_1\|manual queue change'; then break; fi
+        sleep 1
+      done
+      A profile | grep 'manual queue change'
+      ip netns exec "$a" tc qdisc show dev gre1_b | grep 'rate 25Mbit'
+      echo MANUAL_PACING_PASS
       ip -n "$b" link set gre1 down
       for i in {1..30}; do
         if A health | grep -q '"using_backup": true'; then break; fi

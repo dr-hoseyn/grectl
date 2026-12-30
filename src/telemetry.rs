@@ -637,6 +637,9 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
         for (i, p) in paths.iter().enumerate() {
             if let Some(port) = p.fou_port {
                 println!("Path {i} GRE over FOU UDP {port}");
+                if let Some(v) = h.adaptive.pacing.get(i) {
+                    println!("    Pacing {}   TX limit {} Mb/s   confirmed {} Mb/s   backlog {:.1} ms   {}",v.mode,show(v.tx_limit_mbps),show(v.stable_mbps),v.backlog_ms,v.state);
+                }
             } else {
                 println!("Path {i} native GRE");
             }

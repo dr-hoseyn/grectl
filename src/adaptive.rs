@@ -22,6 +22,7 @@ pub struct Stats {
 #[serde(default)]
 pub struct Report {
     pub weights: Vec<u8>,
+    pub pacing: Vec<crate::pacing::Status>,
     pub survey: crate::capacity::Survey,
     pub observed: Vec<crate::observed::Rates>,
     pub udp_replies: Vec<u64>,
@@ -69,6 +70,17 @@ fn stats(values: impl Iterator<Item = Option<f64>>) -> Stats {
         loss: 100. * (count - ok) as f64 / count.max(1) as f64,
         ms: if ok > 0 { Some(sum / ok as f64) } else { None },
     }
+}
+fn ready_to_share(a: &Report, j: usize) -> bool {
+    a.congested.get(j) != Some(&true)
+        && a.pacing.get(j).is_some_and(|p| {
+            p.tx_limit_mbps.is_some()
+                && !matches!(p.state.as_str(), "backoff" | "cooldown" | "pressure")
+        })
+        && a.survey
+            .paths
+            .get(j)
+            .is_none_or(|s| s.upload_retrans_pct.unwrap_or(0.) < 10.)
 }
 pub fn weights(n: usize, i: usize, share: Option<(usize, u8)>) -> Vec<u8> {
     let mut v = vec![0; n];
@@ -128,7 +140,7 @@ fn kernel() -> BTreeMap<String, u64> {
                 (section, k),
                 ("Udp", "RcvbufErrors" | "SndbufErrors" | "InErrors")
                     | ("Ip", "ReasmFails" | "FragFails" | "FragCreates")
-                    | ("Tcp", "RetransSegs")
+                    | ("Tcp", "RetransSegs" | "OutSegs")
             ) {
                 if let Ok(value) = v.parse() {
                     out.insert(k.into(), value);
@@ -298,7 +310,7 @@ impl Engine {
         a.kernel.clear();
         for (key, n) in &counters {
             let delta = n.saturating_sub(*self.kernel.get(key).unwrap_or(n));
-            if delta > 0 && key != "RetransSegs" {
+            if delta > 0 && !matches!(key.as_str(), "RetransSegs" | "OutSegs") {
                 h.profile.alerts.push(key.clone())
             }
             a.kernel.insert(key.clone(), delta);
@@ -342,8 +354,14 @@ impl Engine {
                     0.
                 }
         };
+        // Avoid adding a second FOU path under CPU pressure or while a
+        // controller is backing off. Explicit native balancing stays unchanged.
         let valid = |j: usize| {
-            r[j].is_some()
+            let fou_ready = paths[j].fou_max_mbps.is_none()
+                || (ready_to_share(&h.adaptive, j)
+                    && h.adaptive.cores.iter().filter(|v| **v < 95.).count() >= 2);
+            fou_ready
+                && r[j].is_some()
                 && h.quality[j].samples >= 4
                 && h.service_paths.get(j) != Some(&Some(false))
                 && h.adaptive.windows[j][1].loss < 30.

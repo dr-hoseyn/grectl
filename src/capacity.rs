@@ -11,6 +11,7 @@ pub struct Sample {
     remote: IpAddr,
     inner: Ipv4Addr,
     peer: Ipv4Addr,
+    pub upload_retrans_pct: Option<f64>,
     pub direct: Option<[f64; 2]>,
     pub gre: Option<[f64; 2]>,
     pub bbr: Option<[f64; 2]>,
@@ -89,6 +90,9 @@ impl Survey {
                     out.push("bbr_sample_below_cubic".into())
                 }
             }
+            if p.upload_retrans_pct.is_some_and(|v| v > 5.) {
+                out.push("upload_retransmissions".into())
+            }
             if let Some(g) = p.gre {
                 if g[0].max(g[1]) > 5. * g[0].min(g[1]) {
                     out.push("asymmetric_sample".into())
@@ -139,25 +143,28 @@ pub fn cost(h: &Health, k: usize, base: f64) -> f64 {
         return base;
     }
     let s = &h.adaptive.survey;
-    let (Some(a), Some(b)) = (s.rate(h.active), s.rate(k)) else {
+    let Some(pair) = s.paths.get(k).and_then(|p| p.gre) else {
         return base;
     };
     let q = &h.quality[k];
-    let stable = h.adaptive.windows.get(k).map_or(q.loss_pct, |w| w[2].loss);
-    let delay = q.rtt_ms.unwrap_or(base);
-    let loss = q.loss_pct;
-    let best = (0..s.paths.len())
-        .filter(|&j| {
-            h.quality.get(j).is_some_and(|q| q.loss_pct < 30.)
-                && h.service_paths.get(j) != Some(&Some(false))
-        })
-        .filter_map(|j| s.rate(j))
-        .fold(a, f64::max);
-    let signal = 40. * (1. - b / best.max(b))
-        + 0.25 * loss
-        + 0.15 * stable
-        + 0.1 * delay.min(100.)
-        + 0.1 * q.jitter_ms.min(100.);
+    let best = |d: usize| {
+        s.paths
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| {
+                h.quality.get(*j).is_some_and(|q| q.loss_pct < 30.)
+                    && h.service_paths.get(*j) != Some(&Some(false))
+            })
+            .filter_map(|(_, p)| p.gre.map(|rates| rates[d]))
+            .fold(pair[d], f64::max)
+    };
+    let retry = s.paths[k].upload_retrans_pct.unwrap_or(0.).clamp(0., 100.);
+    let signal = 30. * (1. - pair[0] / best(0))
+        + 30. * (1. - pair[1] / best(1))
+        + 15. * (q.loss_pct / 30.).min(1.)
+        + 10. * (retry / 10.).min(1.)
+        + 10. * (q.rtt_ms.unwrap_or(base) / 250.).min(1.)
+        + 5. * (q.jitter_ms / 50.).min(1.);
     base * 0.35 + signal * 2.
 }
 pub fn split(s: &Survey, i: usize, j: usize, ca: f64, cb: f64) -> Option<u8> {

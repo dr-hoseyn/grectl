@@ -443,6 +443,9 @@ pub fn reconcile(c: &Config, path: &Path) -> Result<bool> {
             u.mtu = old.as_ref().map(|s| s.mtu);
         }
         // Only shape a newly created device. Never replace a custom queue.
+        if u.created && c.fou_max_mbps.is_some() {
+            crate::pacing::create(c, mtu)?;
+        }
         if let (true, Some(rate)) = (u.created, c.fou_rate_mbps) {
             let burst = 1514.max(mtu + 50);
             run(
@@ -693,6 +696,9 @@ fn delete_one(c: &Config, path: &Path, commit: bool) -> Result<()> {
         fou_update(c, false)?;
     }
     fs::remove_file(path)?;
+    if c.fou_max_mbps.is_some() {
+        let _ = fs::remove_file(crate::file(c, "pace"));
+    }
     Ok(())
 }
 

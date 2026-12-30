@@ -6,10 +6,10 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 role=${1:-}
 case "$role" in
  iran|foreign|upgrade|tune|remove) shift;;
- *) echo 'Usage: grectl-setup iran|foreign|upgrade|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--mode gre|fou|auto] [--fou-port N] [--fou-rate-mbps N] [--backup-mode gre|fou] [--ingress-ipv4 IP] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
+ *) echo 'Usage: grectl-setup iran|foreign|upgrade|tune|remove [--profile auto|balanced|throughput] [--no-bbr] [--mode gre|fou|auto] [--fou-port N] [--fou-rate-mbps N|--fou-max-mbps N] [--backup-mode gre|fou] [--ingress-ipv4 IP] [--peer IP] [--local IP] [--backup IP] [--backup-local IP] [--ports tcp:443:8443,both:8000-8100] [--ssh-port N] [--print]' >&2; exit 2;;
 esac
 profile=auto bbr=on restore_forwarding=0 balance=off echo_port=
-mode=gre backup_mode= fou_port=4754 fou_rate= ingress_ipv4=
+mode=gre backup_mode= fou_port=4754 fou_rate= fou_max= ingress_ipv4=
 peer= local_ip= backup= backup_local= ports= ssh_port= print=0
 while (($#)); do
  case "$1" in
@@ -22,6 +22,7 @@ while (($#)); do
  --mode) mode=$2;;
  --fou-port) fou_port=$2;;
  --fou-rate-mbps) fou_rate=$2;;
+ --fou-max-mbps) fou_max=$2;;
  --backup-mode) backup_mode=$2;;
  --ingress-ipv4) ingress_ipv4=$2;;
  --peer) peer=$2;;
@@ -115,9 +116,9 @@ if [[ $role == iran && -z $ssh_port ]]; then
  ssh_port=${ssh_port:-22}
 fi
 render(){
- python3 - "$role" "$local_ip" "$peer" "$backup_local" "$backup" "$ports" "$ssh_port" "$balance" "$echo_port" "$mode" "$backup_mode" "$fou_port" "$ingress_ipv4" "$fou_rate" <<'PY'
+ python3 - "$role" "$local_ip" "$peer" "$backup_local" "$backup" "$ports" "$ssh_port" "$balance" "$echo_port" "$mode" "$backup_mode" "$fou_port" "$ingress_ipv4" "$fou_rate" "$fou_max" <<'PY'
 import ipaddress as ip, json, re, subprocess, sys
-role, local, peer, bl, br, ports, ssh, balance, echo_port, mode, backup_mode, fou_port, ingress, fou_rate = sys.argv[1:]
+role, local, peer, bl, br, ports, ssh, balance, echo_port, mode, backup_mode, fou_port, ingress, fou_rate, fou_max = sys.argv[1:]
 def check(ok, message):
     if not ok:
         sys.exit(message)
@@ -137,6 +138,9 @@ check(not bl or br, "Missing backup peer")
 check(mode in ("gre","fou","auto"),"Expected gre, fou or auto")
 check(not backup_mode or (br and backup_mode in ("gre","fou")),"Expected gre or fou with a backup")
 check(fou_port.isdecimal() and 0<int(fou_port)<=65535,"Invalid FOU port")
+if fou_max:
+    check(not fou_rate and (mode in ("auto","fou") or backup_mode=="fou"),"Adaptive ceiling requires FOU without a fixed rate")
+    check(fou_max.isdecimal() and 1<=int(fou_max)<=10000,"Expected FOU ceiling in 1..10000 Mbit/s")
 if fou_rate:
     check(mode in ("auto","fou") or backup_mode=="fou","FOU rate requires a FOU path")
     check(fou_rate.isdecimal() and 1<=int(fou_rate)<=10000,"Expected FOU rate in 1..10000 Mbit/s")
@@ -147,6 +151,7 @@ def transport(kind, keyed=False):
         check(next_port<=65535,"FOU port range overflow")
         print(f"fou_port = {next_port}")
         if fou_rate: print(f"fou_rate_mbps = {int(fou_rate)}")
+        else: print(f"fou_max_mbps = {int(fou_max or 1000)}")
         if keyed: print(f"key = {next_port}")
         next_port+=1
 i=1 if role=="iran" else 2
@@ -273,7 +278,7 @@ fi
 modprobe ip_gre || true
 if [[ $backup == *:* || $peer == *:* ]]; then modprobe ip6_gre || true; fi
 if grep -q '^fou_port =' "$tmp/config"; then
- if [[ -n $fou_rate ]]; then modprobe sch_tbf || true; fi
+ modprobe sch_tbf || true
  for module in fou fou6; do
    if [[ $module == fou6 && $peer != *:* && $backup != *:* ]]; then continue; fi
    if ! modprobe "$module"; then

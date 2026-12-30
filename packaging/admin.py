@@ -363,10 +363,12 @@ def manage(choice):
         )
         if port:
             args += ["--fou-port", str(port)]
-            rates = {x.get("fou_rate_mbps") for x in (s, first, *extra) if x.get("fou_port")}
+            rates = {(x.get("fou_rate_mbps"),x.get("fou_max_mbps")) for x in (s, first, *extra) if x.get("fou_port")}
             if len(rates) > 1:
                 raise ValueError("Edit different FOU pacing rates in the configuration file")
-            rate = rates.pop()
+            rate, ceiling = rates.pop()
+            if ceiling and (mode != "gre" or peers != "NONE"):
+                args += ["--fou-max-mbps", str(ceiling)]
             if rate and (mode != "gre" or peers != "NONE"):
                 args += ["--fou-rate-mbps", str(rate)]
         if peers != "NONE" and extra and extra[0]:
@@ -554,7 +556,7 @@ if __name__ == "__main__":
         paths = [c] + ([c["backup"]] if c.get("backup") else []) + c.get("backups",[])
         fou = [p for p in paths if p.get("fou_port")]
         if fou:
-            if any(p.get("fou_rate_mbps") for p in fou):
+            if any(p.get("fou_rate_mbps") or p.get("fou_max_mbps") for p in fou):
                 call("modprobe", "sch_tbf", check=False)
             call("modprobe","fou")
             if any(":" in p["remote"] for p in fou):

@@ -157,6 +157,16 @@ impl Health {
                 continue;
             }
             let label = path_label(i);
+            if let Some(v) = self.adaptive.pacing.get(i) {
+                if let Some(rate) = v.tx_limit_mbps {
+                    s.push_str(&format!(
+                        "grectl_fou_tx_limit_mbps{{path=\"{label}\"}} {rate}\n"
+                    ));
+                }
+                if let Some(stable) = v.stable_mbps {
+                    s.push_str(&format!("grectl_fou_stable_mbps{{path=\"{label}\"}} {stable}\ngrectl_fou_backlog_ms{{path=\"{label}\"}} {}\n",v.backlog_ms));
+                }
+            }
             if let Some(r) = self.adaptive.observed.get(i) {
                 if let Some(index) = r.ifindex {
                     s.push_str(&format!(

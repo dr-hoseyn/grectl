@@ -9,6 +9,7 @@ mod learning;
 mod mtu;
 mod network;
 mod observed;
+mod pacing;
 mod quality;
 mod telemetry;
 use anyhow::{bail, ensure, Context, Result};
@@ -75,6 +76,7 @@ struct PathMonitor {
     sampler: telemetry::Sampler,
     history: learning::History,
     adaptive: adaptive::Engine,
+    pacers: [pacing::Controller; 9],
 }
 impl PathMonitor {
     fn new(c: &Config) -> Result<Self> {
@@ -189,6 +191,7 @@ impl PathMonitor {
                 .push(format!("probe_below_traffic_path_{k}"));
         }
         let next = self.adaptive.step(paths, h, &results, share);
+        pacing::tick(&mut self.pacers, paths, h, &results);
         if next != share {
             switch(c, path, i, next)?;
             event("split_changed", &format!("{next:?}"));
