@@ -1,5 +1,13 @@
 # Test and performance report
 
+## Release 0.7.11
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52696553922) tested 09e4d3e. The amd64 package SHA-256 is `42fa47c08f340318be153acd4b74981cf4d0873a973a175cc431bc36481cebc2` and the executable SHA-256 is `2cf9c7aa8e6a0b4a83f2f9ff5e5272d5be17a15b821fb88552266237dd34ba8b`.
+
+All 39 Rust and 38 Python tests passed. The service namespace held 10,000 live TCP connections open while the one-shot dashboard reported exactly 10,000. Interactive mode rendered a pending first frame followed by three frames with 10,000 established sockets and sample ages 0, 1 and 2 seconds. The ingress screen displayed the RX download and TX upload hint. BBR, restoration, upgrade and rollback with 0.7.10, MTU search, backup safety and UDP continuity passed.
+
+A separate local Windows GNU Rust 1.101 optimized parser comparison used in-memory synthetic TCP rows with 75% established connections, alternating the previous and current parser order for 25 measured runs after warmup. At 10,000 rows median time fell from 1,321 to 334 microseconds. At 100,000 rows it fell from 17,483 to 5,055 microseconds. This excludes kernel table generation, disk access and display rendering. No new WAN benchmark was run.
+
 ## Release 0.7.10
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52695246648) tested 3d5ac48. The amd64 package SHA-256 is `9089490b6df185c809cc821db8d75694a68d112bf96e18f8ca4b5ff494f3c58c` and the executable SHA-256 is `c674c25ccf0abb79d91c9d0fa754b5076de0b370784a0c489d6ea5b90186f3e4`.
