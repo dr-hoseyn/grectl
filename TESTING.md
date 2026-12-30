@@ -1,5 +1,11 @@
 # Test and performance report
 
+## Release 0.7.3
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52622439866) tested e98f75b on Ubuntu 24.04. It passed 28 Rust tests, 22 Python tests, setup, rollback to 0.7.2, upgrade to 0.7.3 and the namespace suite. The amd64 package SHA-256 is `de8a6e960acf810ace841aa9eb3b321347308d6641869eacbb16821e62c2a357` and the executable SHA-256 is `45fae935a59a08e3f57b33388c3b75399544b5e127731ade496f66ae7bc23c3d`.
+
+The new `backup-safety` case disables the primary ingress tunnel, verifies that it remains down, and checks fresh translated TCP and UDP connections over the IPv6 backup. It reads a nonzero backup RX counter after removing the primary outer route. A manually added nftables chain triggers a conflict and is preserved. After restoring the primary, the test deletes the backup device, verifies its recovery and checks that a manually changed backup MTU blocks removal of the primary device, state and firewall. This test does not measure WAN speed or guarantee migration of existing connections.
+
 ## Release 0.7.2
 
 The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52620645000) built commit fce5f54. The package SHA-256 is `ae0f52f3f3c1afb1b659f3814ae2011f929b8807a722726d6315706e0007359d`. All 26 Rust and 22 Python tests passed. The isolated upgrade test starts with the published 0.7.1 package and includes a listener with a per-socket Reno override. A second network namespace opens a TCP connection through GRE. The installed doctor command must identify that active connection as Reno. Local parser tests cover unrelated sockets, alternate paths, missing algorithm data and the forwarding-only role.

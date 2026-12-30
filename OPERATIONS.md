@@ -15,6 +15,14 @@ System prerequisites include ip_gre support and CAP_NET_ADMIN plus CAP_NET_RAW. 
 3. Add missing objects, apply the NAT batch in one nft transaction and atomically rename the state file. Failed applies attempt compensating operations. There is no cross-kernel transaction. Concurrent privileged edits, process kills and power loss can leave partial state. Stop competing writers. Inspect ownership before manual cleanup. Do not assign routes, addresses or policy objects to an interface managed by grectl.
 4. Poll each instance independently. A missing owned object can be restored. An observed mismatch in an existing interface, IPv4 address, managed route or table blocks reconciliation for that instance and logs a warning. A manually deleted object can reappear. For permanent removal stop the unit, use the delete command and update the configuration. Backoff and jitter limit retries. The file lock prevents concurrent grectl writers for the same name and state directory.
 
+## Backup continuity
+
+On an ingress host with forwarding enabled and a configured backup, the daemon can exclude a manually disabled primary from probes. It checks the saved configuration, link identity and attributes other than the UP flag, the peer address, configured route conflicts and the owned firewall. The normal failure threshold still applies. The switch validates the selected target and checks the firewall again. Restore the original link state to let the primary rejoin normal selection. Do not rely on disabling one interface to stop forwarding on other paths.
+
+A healthy active path can coexist with errors in `profile.path_errors`. `grectl_path_blocked` reflects exclusion at the last audit. `grectl_path_present` reflects the current link name in the kernel, independent of ownership or reachability. Per-path bytes, packets, errors and drops use the labels `primary`, `backup`, `backup2` and so on. The unlabelled RX/TX series still count the primary only. Query received bits per second per tunnel with `8 * rate(grectl_path_bytes_total{direction="rx"}[1m])`. Interface replacement can reset counters.
+
+Confirmed deletion runs ownership checks on every configured path before the first removal. It repeats checks for each path during removal. A concurrent edit or kernel failure during that phase can still leave partial state.
+
 ## Diagnosis
 
 - **Connection not working:** Compare the on-host address with local, check the outer route, protocol 47 in both directions and provider support. The examples assume directly addressable IPv4 endpoints. Do not treat successful public ICMP as a GRE test.
