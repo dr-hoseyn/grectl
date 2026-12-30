@@ -7,9 +7,9 @@ unit=grectl@gre1.service
 drop=/run/systemd/system/$unit.d
 test ! -e "$drop"
 old="$tmp/old.deb"
-new="$PWD/target/grectl_0.7.6_amd64.deb"
-curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.5/grectl_0.7.5_amd64.deb -o "$old"
-echo '5d9c810f1f325c98d105b0459173a1c654170accaea4aa603e7a63ef20401cd9  '"$old" | sha256sum -c -
+new="$PWD/target/grectl_0.7.7_amd64.deb"
+curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.6/grectl_0.7.6_amd64.deb -o "$old"
+echo '1321d891c2b94bf79a9b7e52b82a7c97ae5688140e006444953df95dff85ef16  '"$old" | sha256sum -c -
 trap 'systemctl stop "$unit" || true; ip netns del upgradetest || true; ip netns del upgradepeer || true; rm -rf -- "$tmp"' EXIT
 ip netns add upgradetest
 ip netns add upgradepeer
@@ -40,7 +40,7 @@ import runpy,sys
 admin=runpy.run_path(sys.argv[1])
 real=admin["verify_service"]
 def fail_new(version,prior):
-    if version=="0.7.6":
+    if version=="0.7.7":
         assert admin["get"]("grectl","--version").strip()==version
         raise RuntimeError("deliberate health failure")
     real(version,prior)
@@ -52,11 +52,11 @@ except RuntimeError as err:
 else:
     raise Exception("expected rollback")
 PY
-test "$(grectl --version)" = 0.7.5
+test "$(grectl --version)" = 0.7.6
 grectl health
 echo DOWNGRADE_PASS
 python3 -I "$helper" update-local "$new" "$old"
-test "$(grectl --version)" = 0.7.6
+test "$(grectl --version)" = 0.7.7
 grectl health
 cmp /etc/grectl/gre1.toml /var/lib/grectl/upgrade/gre1.toml
 echo UPGRADE_PASS

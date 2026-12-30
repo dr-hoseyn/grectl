@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "grectl"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "ipnet",

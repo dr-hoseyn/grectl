@@ -23,6 +23,7 @@ pub struct Health {
     pub switches: u64,
     pub service: crate::telemetry::Service,
     pub outage_tcp: Option<crate::telemetry::OutageCheck>,
+    pub outage_udp: Option<crate::telemetry::OutageCheck>,
     pub profile: crate::telemetry::Profile,
     pub audits: u64,
     pub netlink: bool,
@@ -72,6 +73,13 @@ pub fn link_metrics(i: usize, link: Option<&serde_json::Value>) -> String {
     s
 }
 impl Health {
+    pub fn outage(&self) -> Option<&crate::telemetry::OutageCheck> {
+        self.outage_udp.as_ref().or(self.outage_tcp.as_ref())
+    }
+    pub fn clear_outage(&mut self) {
+        self.outage_tcp = None;
+        self.outage_udp = None;
+    }
     pub fn observe(&mut self, ms: Option<f64>, threshold: u32) {
         self.checked = now();
         self.attempts += 1;
@@ -84,6 +92,12 @@ impl Health {
             self.lost += 1;
             self.consecutive = self.consecutive.saturating_add(1);
             if self
+                .outage_udp
+                .as_ref()
+                .is_some_and(|p| p.success(self.active))
+            {
+                "udp_reachable"
+            } else if self
                 .outage_tcp
                 .as_ref()
                 .is_some_and(|p| p.success(self.active))
@@ -105,6 +119,10 @@ impl Health {
             (
                 "tcp_reachable_without_echo",
                 u64::from(self.state == "tcp_reachable"),
+            ),
+            (
+                "udp_reachable_without_echo",
+                u64::from(self.state == "udp_reachable"),
             ),
             ("probes_total", self.attempts),
             ("lost_total", self.lost),

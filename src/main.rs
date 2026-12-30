@@ -86,7 +86,8 @@ impl PathMonitor {
     fn tick(&mut self, paths: &[Config], path: &Path, h: &mut Health) -> Result<()> {
         let c = &paths[0];
         let threshold = c.failures.unwrap_or(3);
-        let results = thread::scope(|scope| {
+        telemetry::Sampler::refresh_pressure(h);
+        let (results, udp) = thread::scope(|scope| {
             let jobs = paths
                 .iter()
                 .enumerate()
@@ -95,9 +96,13 @@ impl PathMonitor {
                     scope.spawn(move || if skip { None } else { probe(p, None).ok() })
                 })
                 .collect::<Vec<_>>();
-            jobs.into_iter()
-                .map(|w| w.join().ok().flatten())
-                .collect::<Vec<_>>()
+            let udp = self.adaptive.sample_udp(paths, h);
+            (
+                jobs.into_iter()
+                    .map(|w| w.join().ok().flatten())
+                    .collect::<Vec<_>>(),
+                udp,
+            )
         });
         h.primary_rtt = results[0];
         h.backup_rtt = results.get(1).copied().flatten();
@@ -117,6 +122,7 @@ impl PathMonitor {
             paths,
             h,
             results[i].is_none() && h.consecutive.saturating_add(1) >= threshold,
+            udp,
         );
         self.history.update(c, paths, &results, h);
         if paths.len() > 1 && !c.forward.is_empty() {
@@ -144,11 +150,11 @@ impl PathMonitor {
             &h.quality[i],
             results[i].is_none() || !h.warnings.is_empty(),
         );
-        if h.outage_tcp.is_some() && results[i].is_none() {
+        if h.outage().is_some() && results[i].is_none() {
             h.cadence_seconds = 3;
         }
         if results[i].is_some() {
-            h.outage_tcp = None;
+            h.clear_outage();
         }
         // Admit at most one discovery action per cycle. Rotate through due
         // paths and keep checking reachability while a search is pending.
@@ -235,7 +241,7 @@ fn daemon(c: Config, cfg: &Path, path: &Path) -> Result<()> {
                     h.adaptive = Default::default();
                     h.service = Default::default();
                     h.service_paths.clear();
-                    h.outage_tcp = None;
+                    h.clear_outage();
                     h.consecutive = 0;
                     dirty = true;
                     event("reloaded", &paths[0].name);
@@ -260,7 +266,8 @@ fn daemon(c: Config, cfg: &Path, path: &Path) -> Result<()> {
                 || cycle >= audit
                 || h.error.is_some()
                 || h.backup_error.is_some()
-                || (h.consecutive > 0 && h.state != "tcp_reachable"))
+                || (h.consecutive > 0
+                    && !matches!(h.state.as_str(), "tcp_reachable" | "udp_reachable")))
         {
             dirty = false;
             h.audits += 1;
@@ -344,7 +351,7 @@ fn daemon(c: Config, cfg: &Path, path: &Path) -> Result<()> {
         if h.error.is_some() {
             h.checked = now();
             h.latency_ms = None;
-            h.outage_tcp = None;
+            h.clear_outage();
             monitor.discovery = Default::default();
             h.mtu_searching.fill(false);
             h.state = "conflict_or_error".into()
@@ -442,7 +449,7 @@ fn execute() -> Result<()> {
         "history" => adaptive::read_history(&c)?,
         "profile" => {
             let h: Health = serde_json::from_slice(&fs::read(file(&c, "health"))?)?;
-            json!({"active":h.active,"path_errors":h.path_errors,"outage_tcp":h.outage_tcp,"mtu":h.mtu,"mtu_searching":h.mtu_searching,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"adaptive":h.adaptive,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
+            json!({"active":h.active,"path_errors":h.path_errors,"outage_tcp":h.outage_tcp,"outage_udp":h.outage_udp,"mtu":h.mtu,"mtu_searching":h.mtu_searching,"service_paths":h.service_paths,"warnings":h.warnings,"hourly_ms":h.hourly_ms,"adaptive":h.adaptive,"profile":h.profile,"netlink":h.netlink,"audits":h.audits,"service":h.service,"quality":h.quality,"checked":h.checked})
         }
         "config validate" => json!({"valid":true,"tunnel":c.name,"mappings":c.mappings()?.len()}),
         "plan" => json!({"config":c,"nft_batch_for_new_table":firewall::render(&c,false)?}),

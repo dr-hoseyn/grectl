@@ -152,46 +152,66 @@ impl Sampler {
         let (end, last) = self.targets[self.targets.partition_point(|&(end, _)| end <= slot)];
         Some(last - (end - slot - 1) as u16)
     }
-    // Never use an old normal service success as proof of reachability.
-    // Only its port may be reused, and all candidates test that same port.
-    pub fn outage_check(&self, paths: &[Config], h: &mut Health, needed: bool) {
-        let prior = h.outage_tcp.take();
+    pub fn refresh_pressure(h: &mut Health) {
+        let p = &mut h.profile;
+        p.conntrack = number("/proc/sys/net/netfilter/nf_conntrack_count");
+        p.conntrack_limit = number("/proc/sys/net/netfilter/nf_conntrack_max");
+        p.conntrack_pct = p
+            .conntrack
+            .zip(p.conntrack_limit)
+            .and_then(|(a, b)| (b > 0).then_some(100. * a as f64 / b as f64));
+        h.service.paused = p.conntrack_pct.is_some_and(|x| x >= 90.);
+    }
+    // UDP results are from this cycle. TCP can reuse a previous port number
+    // but always requires a fresh handshake as evidence.
+    pub fn outage_check(
+        &self,
+        paths: &[Config],
+        h: &mut Health,
+        needed: bool,
+        udp: Vec<Option<bool>>,
+    ) {
+        let tcp_prior = h.outage_tcp.take();
+        let udp_prior = h.outage_udp.take();
         if !needed
-            || self.targets.is_empty()
-            || paths[0].udp_echo_port.is_some()
+            || h.service.paused
             || paths[0].service_checks == Some(false)
+            || paths[0].forward.is_empty()
             || h.path_errors.get(h.active).is_some_and(Option::is_some)
         {
             return;
         }
-        let count = number("/proc/sys/net/netfilter/nf_conntrack_count");
-        let max = number("/proc/sys/net/netfilter/nf_conntrack_max");
-        if count
-            .zip(max)
-            .is_some_and(|(n, m)| n.saturating_mul(10) >= m.saturating_mul(9))
-        {
-            return;
-        }
-        let Some(port) = prior
-            .as_ref()
-            .map(|p| p.port)
-            .or(h.service.port.filter(|_| h.service.ok == Some(true)))
-            .or_else(|| self.target())
-        else {
-            return;
+        let (port, results, prior, output) = if let Some(port) = paths[0].udp_echo_port {
+            if udp.len() != paths.len() {
+                return;
+            }
+            (port, udp, udp_prior, &mut h.outage_udp)
+        } else {
+            let Some(port) = tcp_prior
+                .as_ref()
+                .map(|p| p.port)
+                .or(h.service.port.filter(|_| h.service.ok == Some(true)))
+                .or_else(|| self.target())
+            else {
+                return;
+            };
+            let results = tcp_checks(paths, &h.path_errors, port)
+                .into_iter()
+                .map(|x| x.0)
+                .collect();
+            (port, results, tcp_prior, &mut h.outage_tcp)
         };
-        let tests = tcp_checks(paths, &h.path_errors, port);
         let mut check = OutageCheck {
             active: h.active,
             checked: now(),
             port,
-            paths: tests.into_iter().map(|x| x.0).collect(),
+            paths: results,
             confirmed: vec![],
         };
         if let Some(old) = prior {
             check.confirm(&old);
         }
-        h.outage_tcp = Some(check);
+        *output = Some(check);
     }
     pub fn capture(&mut self, paths: &[Config], h: &mut Health) {
         let c = &paths[0];
@@ -212,12 +232,7 @@ impl Sampler {
                 .parse()
                 .ok()
         });
-        p.conntrack = number("/proc/sys/net/netfilter/nf_conntrack_count");
-        p.conntrack_limit = number("/proc/sys/net/netfilter/nf_conntrack_max");
-        p.conntrack_pct = p
-            .conntrack
-            .zip(p.conntrack_limit)
-            .and_then(|(a, b)| (b > 0).then_some(100. * a as f64 / b as f64));
+
         p.alerts.clear();
         if p.conntrack_pct.is_some_and(|x| x >= 80.) {
             p.alerts.push("conntrack_pressure".into())
@@ -332,6 +347,29 @@ fn confirmation_requires_matching_fresh_evidence() {
     new.paths[0] = None;
     new.confirm(&old);
     assert!(new.confirmed.is_empty());
+}
+#[test]
+fn udp_outage_only_uses_this_round_and_respects_pause() {
+    let mut c: Config = toml::from_str(include_str!("../examples/iran.toml")).unwrap();
+    c.udp_echo_port = Some(38081);
+    let paths = c.paths();
+    let sampler = Sampler::new(&c).unwrap();
+    let mut h = Health::default();
+    sampler.outage_check(&paths, &mut h, true, vec![Some(true)]);
+    h.observe(None, 3);
+    assert_eq!(h.state, "udp_reachable");
+    assert!(h.outage_tcp.is_none());
+    assert_eq!(h.outage_udp.as_ref().unwrap().port, 38081);
+    assert!(h.metrics().contains("grectl_udp_reachable_without_echo 1"));
+    sampler.outage_check(&paths, &mut h, true, vec![None]);
+    h.observe(None, 3);
+    assert_eq!(h.state, "suspect");
+    h.service.paused = true;
+    sampler.outage_check(&paths, &mut h, true, vec![Some(true)]);
+    assert!(h.outage().is_none());
+    h.service.paused = false;
+    sampler.outage_check(&paths, &mut h, false, vec![Some(true)]);
+    assert!(h.outage().is_none());
 }
 #[test]
 fn wide_range_uses_one_entry() {
@@ -550,10 +588,13 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             show(h.service.udp_reply_packets),
             h.adaptive.udp_replies
         );
-        if let Some(check) = &h.outage_tcp {
+        if let Some(check) = h.outage() {
             println!(
-                "Missing echo   fresh TCP port {}   paths {:?}   confirmed alternatives {:?}",
-                check.port, check.paths, check.confirmed
+                "Missing echo   fresh {} port {}   paths {:?}   confirmed alternatives {:?}",
+                if h.outage_udp.is_some() { "UDP" } else { "TCP" },
+                check.port,
+                check.paths,
+                check.confirmed
             );
         }
         println!(

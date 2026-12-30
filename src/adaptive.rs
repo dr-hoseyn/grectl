@@ -35,7 +35,7 @@ pub struct Report {
 #[derive(Default)]
 pub struct Engine {
     data: VecDeque<(u64, Vec<Option<f64>>)>,
-    udp: VecDeque<(u64, Vec<Option<f64>>)>,
+    udp: [VecDeque<(u64, Option<f64>)>; 9],
     cores: Vec<(u64, u64)>,
     kernel: BTreeMap<String, u64>,
     saved: u64,
@@ -45,12 +45,20 @@ pub struct Engine {
     misses: [u32; 9],
 }
 fn summarize(data: &VecDeque<(u64, Vec<Option<f64>>)>, i: usize, from: u64) -> Stats {
+    stats(
+        data.iter()
+            .rev()
+            .take_while(|(t, _)| *t >= from)
+            .map(|(_, v)| v.get(i).copied().flatten()),
+    )
+}
+fn stats(values: impl Iterator<Item = Option<f64>>) -> Stats {
     let mut count = 0;
     let mut ok = 0;
     let mut sum = 0.;
-    for (_, v) in data.iter().rev().take_while(|(t, _)| *t >= from) {
+    for v in values {
         count += 1;
-        if let Some(Some(ms)) = v.get(i) {
+        if let Some(ms) = v {
             ok += 1;
             sum += ms;
         }
@@ -111,17 +119,36 @@ fn kernel() -> BTreeMap<String, u64> {
     }
     out
 }
-fn echo(c: &Config, port: u16) -> Option<f64> {
+fn echo(c: &Config, port: u16) -> Option<Result<f64, ()>> {
     check_peer(c).ok()?;
     let s = UdpSocket::bind((c.inner, 0)).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(650))).ok()?;
     s.connect((c.peer, port)).ok()?;
-    let data = format!("grectl {:089}", now());
+    let tag = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let data = format!("grectl {:084}{:05}", tag, s.local_addr().ok()?.port());
     let start = Instant::now();
-    s.send(data.as_bytes()).ok()?;
+    if s.send(data.as_bytes()).ok()? != data.len() {
+        return None;
+    }
     let mut buf = [0; 128];
-    let n = s.recv(&mut buf).ok()?;
-    (&buf[..n] == data.as_bytes()).then(|| start.elapsed().as_secs_f64() * 1000.)
+    match s.recv(&mut buf) {
+        Ok(n) if &buf[..n] == data.as_bytes() => Some(Ok(start.elapsed().as_secs_f64() * 1000.)),
+        Ok(_) => Some(Err(())),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Some(Err(()))
+        }
+        Err(_) => None,
+    }
 }
 fn history(c: &Config) -> std::path::PathBuf {
     crate::file(c, "history")
@@ -167,6 +194,40 @@ fn record(c: &Config, h: &Health, t: u64) -> anyhow::Result<()> {
     crate::network::save(&file, &rows)
 }
 impl Engine {
+    // One opt-in probe per eligible path feeds both quality and failover.
+    // Unknowns (e.g. no route) are excluded from the datagram loss denominator.
+    pub fn sample_udp(&mut self, paths: &[Config], h: &Health) -> Vec<Option<bool>> {
+        let c = &paths[0];
+        let Some(port) = c.udp_echo_port.filter(|_| {
+            !c.forward.is_empty() && !h.service.paused && c.service_checks != Some(false)
+        }) else {
+            return vec![];
+        };
+        let samples = std::thread::scope(|s| {
+            paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let blocked = h.path_errors.get(i).is_some_and(Option::is_some);
+                    s.spawn(move || if blocked { None } else { echo(p, port) })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|j| j.join().ok().flatten())
+                .collect::<Vec<_>>()
+        });
+        let t = now();
+        samples
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| {
+                s.map(|r| {
+                    self.udp[i].push_back((t, r.ok()));
+                    r.is_ok()
+                })
+            })
+            .collect()
+    }
     pub fn step(
         &mut self,
         paths: &[Config],
@@ -177,26 +238,16 @@ impl Engine {
         let t = now();
         let c = &paths[0];
         self.data.push_back((t, r.to_vec()));
-        if let Some(port) = c.udp_echo_port.filter(|_| {
-            !c.forward.is_empty() && !h.service.paused && c.service_checks != Some(false)
-        }) {
-            let samples = std::thread::scope(|s| {
-                paths
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let blocked = h.path_errors.get(i).is_some_and(Option::is_some);
-                        s.spawn(move || if blocked { None } else { echo(p, port) })
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|j| j.join().ok().flatten())
-                    .collect()
-            });
-            self.udp.push_back((t, samples));
+        while self
+            .data
+            .front()
+            .is_some_and(|v| v.0 < t.saturating_sub(900))
+            || self.data.len() > 901
+        {
+            self.data.pop_front();
         }
-        for q in [&mut self.data, &mut self.udp] {
-            while q.front().is_some_and(|v| v.0 < t.saturating_sub(900)) || q.len() > 901 {
+        for q in &mut self.udp[..paths.len()] {
+            while q.front().is_some_and(|v| v.0 < t.saturating_sub(60)) || q.len() > 61 {
                 q.pop_front();
             }
         }
@@ -206,7 +257,7 @@ impl Engine {
             .map(|i| [10, 60, 900].map(|d| summarize(&self.data, i, t.saturating_sub(d))))
             .collect();
         a.udp = (0..r.len())
-            .map(|i| summarize(&self.udp, i, t.saturating_sub(60)))
+            .map(|i| stats(self.udp[i].iter().map(|(_, v)| *v)))
             .collect();
         a.congested = a
             .windows
@@ -341,6 +392,25 @@ fn ratio(a: f64, b: f64) -> u8 {
     } else {
         50
     }
+}
+#[test]
+fn suppressed_udp_does_not_add_loss_samples() {
+    let mut c: Config = toml::from_str(include_str!("../examples/iran.toml")).unwrap();
+    let mut engine = Engine::default();
+    let mut h = Health::default();
+    assert!(engine.sample_udp(&c.paths(), &h).is_empty());
+    c.udp_echo_port = Some(38081);
+    h.path_errors = vec![Some("admin down".into())];
+    assert_eq!(engine.sample_udp(&c.paths(), &h), [None]);
+    assert!(engine.udp[0].is_empty());
+    h.service.paused = true;
+    assert!(engine.sample_udp(&c.paths(), &h).is_empty());
+    h.service.paused = false;
+    c.service_checks = Some(false);
+    assert!(engine.sample_udp(&c.paths(), &h).is_empty());
+    let st = stats([Some(8.), None, Some(12.)].into_iter());
+    assert_eq!((st.samples, st.ms), (3, Some(10.)));
+    assert!((st.loss - 100. / 3.).abs() < 1e-8);
 }
 #[test]
 fn ratios() {

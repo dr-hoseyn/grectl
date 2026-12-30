@@ -54,8 +54,7 @@ impl Selector {
             0
         };
         let proof = h
-            .outage_tcp
-            .as_ref()
+            .outage()
             .filter(|p| p.active == i && now.saturating_sub(p.checked) <= 3);
         if r[i].is_none() {
             self.wins = 0;
@@ -74,7 +73,16 @@ impl Selector {
                         .iter()
                         .copied()
                         .find(|&j| j != i && j < r.len() && p.success(j))
-                        .map(|j| (j, "tcp_outage"));
+                        .map(|j| {
+                            (
+                                j,
+                                if h.outage_udp.is_some() {
+                                    "udp_outage"
+                                } else {
+                                    "tcp_outage"
+                                },
+                            )
+                        });
                 }
             }
         }

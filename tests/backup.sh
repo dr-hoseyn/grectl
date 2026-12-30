@@ -38,15 +38,24 @@ peer(){ ip netns exec "$b" env GRECTL_STATE="$tmp/right" "$bin" -c "$tmp/b.toml"
 if [[ $1 == backup-split ]]; then
  sed -i '1i balance = true' "$tmp/a.toml"
 fi
+if [[ $1 == backup-udp ]]; then
+ sed -i '1i udp_echo_port = 38081' "$tmp/a.toml"
+ sed -i 's/^protocol = .*/protocol = "udp"/' "$tmp/a.toml"
+fi
 peer apply
 A apply
 ip netns exec "$a" ping -c1 -W2 -I gre1_b 10.77.1.2
 ip netns exec "$b" python3 tests/echo.py server &
+if [[ $1 == backup-udp ]]; then
+ ip netns exec "$b" python3 tests/udp-continuity.py server "$tmp" &
+ for i in {1..100}; do if [[ -f $tmp/udp-ready ]]; then break; fi; sleep .05; done
+ test -f "$tmp/udp-ready"
+fi
 ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
 sleep 2
 A health
-if [[ $1 == backup-icmp ]]; then
+if [[ $1 == backup-icmp || $1 == backup-udp ]]; then
  source tests/backup-icmp.sh
  exit 0
 fi
