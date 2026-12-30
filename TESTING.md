@@ -1,5 +1,11 @@
 # Test and performance report
 
+## Release 0.8.1
+
+The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52706216176) tested f555b85. All 44 Rust and 49 Python tests passed. Packaged setup verified a 40 Mbit/s TBF queue after simulated link loss on both the service FOU primary and the ingress auto FOU backup. Upgrade from 0.8.0 and rollback, all four FOU namespace scenarios, UDP continuity and 10,000 live TCP connections passed. Local setup previews also checked 12 combinations of role, mode and rate, including invalid rates and native-only rejection.
+
+The amd64 package SHA-256 is `b50efce1ccdda643aba2e66e6e9d9f598a7e60f94b869316c924048f75dccd06` and the executable SHA-256 is `ad1699c849120e9a36b63934669a8769fec5a7356cb57da29b4d189d72e149c3`. The [two-host diagnostic](BENCHMARK-0.8.1.md) separately tested the queue settings on temporary links.
+
 ## Release 0.8.0
 
 See the [10-minute comparison on two servers](BENCHMARK-0.8.0.md) for TCP transfer rates, incomplete uploads, UDP echo and TCP connection timings. The [Linux workflow](https://github.com/dr-hoseyn/grectl/actions/runs/52703908207) tested 0757b8f. The amd64 package SHA-256 is `347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148` and the executable SHA-256 is `efb40b56b7fee75cc38a56b7b8882095b90397a585de8c3a80d1aab9370a231b`.

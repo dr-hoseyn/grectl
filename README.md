@@ -1,6 +1,14 @@
 # grectl
 
-[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.8.0)
+[راهنمای فارسی نصب و تنظیم](SETUP-FA.md) · [Debian release](https://github.com/dr-hoseyn/grectl/releases/tag/v0.8.1)
+
+## FOU pacing in 0.8.1
+
+For a path that passes small probes yet stalls during TCP uploads, try `--mode fou --fou-rate-mbps 40` on **both** hosts at initial setup. With `--mode auto --fou-rate-mbps 40` only the FOU path is shaped. This is a per-device transmit ceiling in decimal Mbit/s. A slower ceiling can improve delivered throughput by smoothing bursts. Check [the measured tradeoff](BENCHMARK-0.8.1.md) before choosing a value.
+
+The installer writes `fou_rate_mbps = 40` alongside each `fou_port`. Accepted range is 1 to 10000. Omit the option for unshaped operation. The kernel needs `sch_tbf` and iproute2's `tc`. The manager adds a token bucket with a roughly one-packet burst and a 100 ms queue limit when creating the interface. It leaves physical interfaces, native GRE and existing queues alone. Inspect the active setting with `tc -s qdisc show dev gre1` (use `gre1_b` for the FOU leg of auto).
+
+An upgrade preserves existing configuration. To trial the same setting on an existing FOU device with default noqueue and inner MTU up to 1464, use `sudo tc qdisc add dev gre1 root tbf rate 40mbit burst 1514 latency 100ms` at each end. This is temporary. Only undo a queue you added yourself, after confirming it is still the same queue, with `sudo tc qdisc del dev gre1 root`. To persist the setting, plan a controlled tunnel recreation with the rate in the new config. A running manager does not overwrite manual queue changes.
 
 ## Transport selection in 0.8.0
 
@@ -26,16 +34,16 @@ Review the [local wizard](setup.sh) first. On ingress it enables host-wide IPv4 
 
 ```bash
 # Service host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.0/grectl_0.8.0_amd64.deb -o grectl.deb; echo '347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.1/grectl_0.8.1_amd64.deb -o grectl.deb; echo 'b50efce1ccdda643aba2e66e6e9d9f598a7e60f94b869316c924048f75dccd06  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup foreign)
 
 # Ingress host
-(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.0/grectl_0.8.0_amd64.deb -o grectl.deb; echo '347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
+(set -e; d=$(mktemp -d); trap 'rm -f "$d/grectl.deb"; rmdir "$d"' EXIT; cd "$d"; curl -fLsS https://github.com/dr-hoseyn/grectl/releases/download/v0.8.1/grectl_0.8.1_amd64.deb -o grectl.deb; echo 'b50efce1ccdda643aba2e66e6e9d9f598a7e60f94b869316c924048f75dccd06  grectl.deb' | sha256sum -c -; dpkg-deb -I grectl.deb; sudo apt-get update -qq; sudo apt-get install -y --no-remove ./grectl.deb; sudo /usr/bin/grectl-setup iran)
 ```
 
 From a healthy packaged installation of v0.6.0 or later run `sudo grectl update` on each host to upgrade to the latest release. For a healthy packaged v0.5.0 installation run the following command on each host. It keeps the configuration and restarts the manager.
 
 ```bash
-(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.8.0; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' '347eb442beafc412356bfd1b0125f54f851feb250ff5639dc9b9c9a48b123148  0.8.0.deb' | sha256sum -c -; dpkg-deb -x 0.8.0.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.8.0.deb 0.5.0.deb)
+(set -e; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; test "$(/usr/bin/grectl --version)" = 0.5.0; for v in 0.5.0 0.8.1; do curl -fsSL "https://github.com/dr-hoseyn/grectl/releases/download/v$v/grectl_${v}_amd64.deb" -o "$v.deb"; done; printf '%s\n' 'bb2afcb3dd0dd06ed60552c5a2d3b61e924e937b6fb7b1929d0e39c2bac97848  0.5.0.deb' 'b50efce1ccdda643aba2e66e6e9d9f598a7e60f94b869316c924048f75dccd06  0.8.1.deb' | sha256sum -c -; dpkg-deb -x 0.8.1.deb pkg; sudo /usr/bin/python3 -I pkg/usr/bin/grectl-admin update-local 0.8.1.deb 0.5.0.deb)
 ```
 
 Add `--print` before the closing parenthesis in a new installation command to preview settings after package installation. Use `sudo grectl-setup tune` to revisit performance settings.
