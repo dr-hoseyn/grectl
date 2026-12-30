@@ -53,7 +53,35 @@ impl Selector {
         } else {
             0
         };
+        let proof = h
+            .outage_tcp
+            .as_ref()
+            .filter(|p| p.active == i && now.saturating_sub(p.checked) <= 3);
+        if r[i].is_none() {
+            self.wins = 0;
+            self.candidate = None;
+            if self.misses < threshold {
+                return None;
+            }
+            if let Some(p) = proof {
+                if p.success(i) {
+                    self.hold_until = self.hold_until.max(now + 30);
+                    return None;
+                }
+                if r.iter().all(Option::is_none) {
+                    return p
+                        .confirmed
+                        .iter()
+                        .copied()
+                        .find(|&j| j != i && j < r.len() && p.success(j))
+                        .map(|j| (j, "tcp_outage"));
+                }
+            }
+        }
         let svc = |k: usize| {
+            if let Some(p) = proof {
+                return p.paths.get(k).copied().flatten();
+            }
             if now.saturating_sub(h.service.checked) <= 25 && !h.service.paused {
                 h.service_paths.get(k).copied().flatten()
             } else {
@@ -192,6 +220,35 @@ mod tests {
         assert_eq!(s.choose(0, &[Some(1.); 3], &h, 3, 2), Some((2, "service")));
         h.service_paths.clear();
         assert!(s.choose(0, &[Some(1.); 3], &h, 3, 3).is_none());
+    }
+    #[test]
+    fn fresh_tcp_preserves_active_but_expired_evidence_cannot() {
+        let mut h = crate::health::Health {
+            quality: vec![Quality::default(); 2],
+            outage_tcp: Some(crate::telemetry::OutageCheck {
+                checked: 10,
+                paths: vec![Some(true), Some(true)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut s = Selector::default();
+        for t in 10..14 {
+            assert_eq!(s.choose(0, &[None, Some(2.)], &h, 3, t), None);
+        }
+        assert_eq!(
+            s.choose(0, &[None, Some(2.)], &h, 3, 14),
+            Some((1, "outage"))
+        );
+        let p = h.outage_tcp.as_mut().unwrap();
+        p.checked = 15;
+        p.paths[0] = Some(false);
+        assert_eq!(s.choose(0, &[None, None], &h, 3, 15), None);
+        h.outage_tcp.as_mut().unwrap().confirmed = vec![1];
+        assert_eq!(
+            s.choose(0, &[None, None], &h, 3, 16),
+            Some((1, "tcp_outage"))
+        );
     }
     #[test]
     fn isolated_loss_does_not_move_traffic() {

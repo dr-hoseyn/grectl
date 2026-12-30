@@ -49,6 +49,7 @@ jobs:
           sudo bash tests/netns.sh mtu
           sudo bash tests/netns.sh backup-split
           sudo bash tests/netns.sh backup-safety
+          sudo bash tests/netns.sh backup-icmp
           sudo bash tests/netns.sh load
           sudo bash tests/netns.sh backup4 > "$RUNNER_TEMP/ipv4.log" 2>&1 &
           v4=$!

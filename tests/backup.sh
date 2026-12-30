@@ -46,6 +46,10 @@ ip netns exec "$a" env GRECTL_STATE="$tmp/left" "$bin" -c "$tmp/a.toml" run &
 pid=$!
 sleep 2
 A health
+if [[ $1 == backup-icmp ]]; then
+ source tests/backup-icmp.sh
+ exit 0
+fi
 if [[ $1 == backup-safety ]]; then
  source tests/backup-safety.sh
  exit 0

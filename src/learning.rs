@@ -49,6 +49,10 @@ impl History {
                 // Skipped probes provide no evidence about packet delivery.
                 self.misses[i] = 0;
                 self.slow[i] = 0;
+            } else if r[i].is_none() && h.outage_tcp.as_ref().is_some_and(|p| p.success(i)) {
+                self.slow[i] = 0;
+                h.warnings
+                    .push(format!("{} tcp_reachable_without_echo", p.name));
             } else if let Some(ms) = r[i] {
                 self.misses[i] = 0;
                 let base = avg.unwrap_or(ms);

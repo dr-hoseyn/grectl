@@ -22,6 +22,7 @@ pub struct Health {
     pub switch_reason: String,
     pub switches: u64,
     pub service: crate::telemetry::Service,
+    pub outage_tcp: Option<crate::telemetry::OutageCheck>,
     pub profile: crate::telemetry::Profile,
     pub audits: u64,
     pub netlink: bool,
@@ -82,7 +83,13 @@ impl Health {
         } else {
             self.lost += 1;
             self.consecutive = self.consecutive.saturating_add(1);
-            if self.consecutive >= threshold {
+            if self
+                .outage_tcp
+                .as_ref()
+                .is_some_and(|p| p.success(self.active))
+            {
+                "tcp_reachable"
+            } else if self.consecutive >= threshold {
                 "unreachable"
             } else {
                 "suspect"
@@ -95,6 +102,10 @@ impl Health {
         for (k, v) in [
             ("probe_success", u64::from(self.state == "healthy")),
             ("using_backup", u64::from(self.using_backup)),
+            (
+                "tcp_reachable_without_echo",
+                u64::from(self.state == "tcp_reachable"),
+            ),
             ("probes_total", self.attempts),
             ("lost_total", self.lost),
             ("recoveries_total", self.recoveries),
@@ -167,7 +178,11 @@ impl Health {
         if let Some(p) = self.profile.conntrack_pct {
             s.push_str(&format!("grectl_conntrack_percent {p}\n"))
         }
-        if let Some(v) = self.service.ok {
+        let tcp = match &self.outage_tcp {
+            Some(check) => check.paths.get(self.active).copied().flatten(),
+            None => self.service.ok,
+        };
+        if let Some(v) = tcp {
             s.push_str(&format!("grectl_tcp_service_up {}\n", u8::from(v)))
         }
         if let Some(v) = self.latency_ms {
@@ -228,6 +243,26 @@ mod tests {
         h.observe(Some(3.0), 3);
         assert_eq!(h.state, "healthy");
         assert_eq!(h.consecutive, 0)
+    }
+    #[test]
+    fn fallback_does_not_forge_ping_success() {
+        let mut h = Health {
+            outage_tcp: Some(crate::telemetry::OutageCheck {
+                paths: vec![Some(true)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        h.observe(None, 3);
+        assert_eq!(h.state, "tcp_reachable");
+        assert_eq!(
+            (h.attempts, h.lost, h.last_success, h.latency_ms),
+            (1, 1, 0, None)
+        );
+        assert!(h.metrics().contains("grectl_probe_success 0\n"));
+        assert!(h
+            .metrics()
+            .contains("grectl_tcp_reachable_without_echo 1\n"));
     }
     #[test]
     fn bounded() {

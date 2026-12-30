@@ -55,6 +55,74 @@ fn cpu() -> Option<(u64, u64)> {
         .ok()?;
     Some((v.iter().sum(), v.get(3)? + v.get(4)?))
 }
+fn tcp_checks(
+    paths: &[Config],
+    errors: &[Option<String>],
+    port: u16,
+) -> Vec<(Option<bool>, Option<f64>)> {
+    std::thread::scope(|scope| {
+        let jobs = paths
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let skip = errors.get(i).is_some_and(Option::is_some);
+                scope.spawn(move || {
+                    if skip || crate::network::check_peer(path).is_err() {
+                        return (None, None);
+                    }
+                    let start = Instant::now();
+                    match TcpStream::connect_timeout(
+                        &SocketAddr::new(path.peer.into(), port),
+                        Duration::from_millis(650),
+                    ) {
+                        Ok(stream)
+                            if stream
+                                .local_addr()
+                                .is_ok_and(|addr| addr.ip() == path.inner) =>
+                        {
+                            (Some(true), Some(start.elapsed().as_secs_f64() * 1000.))
+                        }
+                        Ok(_) => (None, None),
+                        Err(_) => (Some(false), None),
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        jobs.into_iter()
+            .map(|j| j.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct OutageCheck {
+    pub checked: u64,
+    pub port: u16,
+    pub active: usize,
+    pub paths: Vec<Option<bool>>,
+    pub confirmed: Vec<usize>,
+}
+impl OutageCheck {
+    pub fn success(&self, i: usize) -> bool {
+        self.paths.get(i) == Some(&Some(true))
+    }
+    fn confirm(&mut self, old: &Self) {
+        self.confirmed.clear();
+        let i = self.active;
+        if old.active != i
+            || old.port != self.port
+            || !(3..=12).contains(&self.checked.saturating_sub(old.checked))
+            || old.paths.get(i) != Some(&Some(false))
+            || self.paths.get(i) != Some(&Some(false))
+        {
+            return;
+        }
+        self.confirmed = (0..self.paths.len())
+            .filter(|&j| self.success(j) && old.success(j))
+            .collect();
+    }
+}
+
 #[derive(Default)]
 pub struct Sampler {
     last: Option<(u64, u64)>,
@@ -83,6 +151,47 @@ impl Sampler {
         let slot = self.cursor % self.targets.last()?.0;
         let (end, last) = self.targets[self.targets.partition_point(|&(end, _)| end <= slot)];
         Some(last - (end - slot - 1) as u16)
+    }
+    // Never use an old normal service success as proof of reachability.
+    // Only its port may be reused, and all candidates test that same port.
+    pub fn outage_check(&self, paths: &[Config], h: &mut Health, needed: bool) {
+        let prior = h.outage_tcp.take();
+        if !needed
+            || self.targets.is_empty()
+            || paths[0].udp_echo_port.is_some()
+            || paths[0].service_checks == Some(false)
+            || h.path_errors.get(h.active).is_some_and(Option::is_some)
+        {
+            return;
+        }
+        let count = number("/proc/sys/net/netfilter/nf_conntrack_count");
+        let max = number("/proc/sys/net/netfilter/nf_conntrack_max");
+        if count
+            .zip(max)
+            .is_some_and(|(n, m)| n.saturating_mul(10) >= m.saturating_mul(9))
+        {
+            return;
+        }
+        let Some(port) = prior
+            .as_ref()
+            .map(|p| p.port)
+            .or(h.service.port.filter(|_| h.service.ok == Some(true)))
+            .or_else(|| self.target())
+        else {
+            return;
+        };
+        let tests = tcp_checks(paths, &h.path_errors, port);
+        let mut check = OutageCheck {
+            active: h.active,
+            checked: now(),
+            port,
+            paths: tests.into_iter().map(|x| x.0).collect(),
+            confirmed: vec![],
+        };
+        if let Some(old) = prior {
+            check.confirm(&old);
+        }
+        h.outage_tcp = Some(check);
     }
     pub fn capture(&mut self, paths: &[Config], h: &mut Health) {
         let c = &paths[0];
@@ -155,30 +264,7 @@ impl Sampler {
         }
         // One explicitly configured TCP destination per round, no payload.
         if let Some(port) = self.target() {
-            let tests = std::thread::scope(|scope| {
-                let jobs = paths
-                    .iter()
-                    .enumerate()
-                    .map(|(i, path)| {
-                        let skip = h.path_errors.get(i).is_some_and(Option::is_some);
-                        scope.spawn(move || {
-                            if skip || crate::network::check_peer(path).is_err() {
-                                return (None, None);
-                            }
-                            let start = Instant::now();
-                            let ok = TcpStream::connect_timeout(
-                                &SocketAddr::new(path.peer.into(), port),
-                                Duration::from_millis(650),
-                            )
-                            .is_ok();
-                            (Some(ok), ok.then(|| start.elapsed().as_secs_f64() * 1000.))
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                jobs.into_iter()
-                    .map(|j| j.join().unwrap_or_default())
-                    .collect::<Vec<_>>()
-            });
+            let tests = tcp_checks(paths, &h.path_errors, port);
             let differential =
                 tests[h.active].0 == Some(false) && tests.iter().any(|t| t.0 == Some(true));
             svc.confirmed =
@@ -214,6 +300,38 @@ fn targets_follow_input_ports_wrap_and_translate() {
         f.protocol = "udp".into();
     }
     assert_eq!(Sampler::new(&c).unwrap().target(), None);
+}
+#[test]
+fn confirmation_requires_matching_fresh_evidence() {
+    let old = OutageCheck {
+        active: 0,
+        port: 8443,
+        checked: 20,
+        paths: vec![Some(false), Some(true), Some(false)],
+        confirmed: vec![],
+    };
+    let mut new = OutageCheck {
+        active: 0,
+        port: 8443,
+        checked: 23,
+        paths: vec![Some(false), Some(true), Some(true)],
+        confirmed: vec![],
+    };
+    new.confirm(&old);
+    assert_eq!(new.confirmed, [1]);
+    for t in [19, 20, 22, 33] {
+        new.checked = t;
+        new.confirm(&old);
+        assert!(new.confirmed.is_empty());
+    }
+    new.checked = 25;
+    new.port = 8444;
+    new.confirm(&old);
+    assert!(new.confirmed.is_empty());
+    new.port = 8443;
+    new.paths[0] = None;
+    new.confirm(&old);
+    assert!(new.confirmed.is_empty());
 }
 #[test]
 fn wide_range_uses_one_entry() {
@@ -426,12 +544,18 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             h.switches, h.switch_reason, h.recoveries
         );
         println!(
-            "TCP {} reachable {}   UDP replies {}  per path {:?}",
+            "Scheduled TCP {} reachable {}   UDP replies {}  per path {:?}",
             show(h.service.port),
             show(h.service.ok),
             show(h.service.udp_reply_packets),
             h.adaptive.udp_replies
         );
+        if let Some(check) = &h.outage_tcp {
+            println!(
+                "Missing echo   fresh TCP port {}   paths {:?}   confirmed alternatives {:?}",
+                check.port, check.paths, check.confirmed
+            );
+        }
         println!(
             "Conntrack {}/{}   host CPU {}   daemon RSS {} KiB",
             show(h.profile.conntrack),
