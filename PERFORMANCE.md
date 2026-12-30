@@ -65,7 +65,7 @@ For example, eight CPUs with 4 GiB yields 16 MiB. A two-CPU quota with 16 GiB yi
 
 ## Load feedback
 
-In auto mode an average of at least 20,000 received packets/s or at least ten new drops in a sample interval triggers the higher target. Two quiet intervals release it. With at least two effective CPUs and 2 GiB the helper can enable supported GRO/GSO, set an unused RPS mask and increase a default 1000-packet GRE queue to 1500 or 2048. Throughput mode requests this continuously when applied. Device changes are tracked by boot and interface index. The helper does not adjust physical NIC offloads. When busy with at least four effective CPUs and 4 GiB, the auto buffer target can grow by up to 8 MiB, capped at 40 MiB. Check the journal for driver restrictions.
+In auto mode an average of at least 20,000 packets/s in either direction or at least ten new drops in a sample interval triggers the higher target. The two directions are evaluated separately. After upgrade, the first transmit count serves as a baseline. Counter resets and gaps longer than 15 minutes invalidate a sample and prevent accepting a queue trial based on it. Two quiet intervals release it. With at least two effective CPUs and 2 GiB the helper can enable supported GRO/GSO, set an unused RPS mask and increase a default 1000-packet GRE queue to 1500 or 2048. Throughput mode requests this continuously when applied. Device changes are tracked by boot and interface index. The helper does not adjust physical NIC offloads. When busy with at least four effective CPUs and 4 GiB, the auto buffer target can grow by up to 8 MiB, capped at 40 MiB. Check the journal for driver restrictions.
 
 ### Feedback in 0.6
 

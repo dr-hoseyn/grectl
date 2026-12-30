@@ -161,11 +161,25 @@ def transmit_targets(state, cpus, base=DEV):
     return targets
 
 
-def pressure(prev, current, seconds):
-    if seconds <= 0 or seconds > 900 or any(a > b for a, b in zip(prev, current)):
-        return False
-    packets, drops, tx_drops = (b - a for a, b in zip(prev, current))
-    return packets / seconds >= 20000 or drops + tx_drops >= 10
+def queue_sample(rec, counters, tx, size, now):
+    # Keep the original three counters intact for upgrades and downgrades.
+    prev = rec.get("counts", counters)
+    old_tx = rec.get("tx_packets", tx)
+    old_size = rec.get("bytes", size)
+    seconds = now - rec.get("at", now)
+    rec.update(counts=counters, tx_packets=tx, at=now, bytes=size)
+    if (
+        not 0 < seconds <= 900
+        or len(prev) != 3
+        or any(a > b for a, b in zip(prev, counters))
+        or tx < old_tx
+        or size < old_size
+    ):
+        return False, 0, 0
+    rx, rx_drops, tx_drops = (b - a for a, b in zip(prev, counters))
+    drops = rx_drops + tx_drops
+    busy = max(rx, tx - old_tx) >= 20000 * seconds or drops >= 10
+    return busy, (size - old_size) / seconds, drops / seconds
 
 
 def features(name):
@@ -334,12 +348,9 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
             if rec.get("index") != idx or rec.get("boot") != boot:
                 rec = {"index": idx, "owned": {}, "manual": [], "boot": boot}
             active[name] = rec
-            busy = pressure(rec.get("counts", counters), counters, now - rec.get("at", now))
-            elapsed = max(1, now - rec.get("at", now))
+            tx = int(read(dev / "statistics" / "tx_packets"))
             size = sum(int(read(dev / "statistics" / k)) for k in ("rx_bytes", "tx_bytes"))
-            rate = max(0, size - rec.get("bytes", size)) / elapsed
-            lost = max(0, sum(counters[1:]) - sum(rec.get("counts", counters)[1:])) / elapsed
-            rec.update(counts=counters, at=now, bytes=size)
+            busy, rate, lost = queue_sample(rec, counters, tx, size, now)
             rec["quiet"] = 0 if busy else rec.get("quiet", 0) + 1
             high = profile == "throughput" or (
                 profile == "auto" and rec["quiet"] < 2 and (busy or rec.get("busy", False))

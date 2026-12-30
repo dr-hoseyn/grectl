@@ -60,10 +60,68 @@ class Tests(unittest.TestCase):
             self.assertEqual(t.conntrack_target({}, 8192, base), {})
 
     def test_pressure(self):
-        self.assertTrue(t.pressure([0, 0, 0], [6000000, 0, 0], 300))
-        self.assertTrue(t.pressure([0, 0, 0], [1, 1, 9], 300))
-        self.assertFalse(t.pressure([22, 0, 0], [1, 1, 9], 300))
-        self.assertFalse(t.pressure([1, 1, 1], [20, 1, 1], 300))
+        for rx, tx, drops, busy in [
+            (6000000, 0, 0, True), (0, 6000000, 0, True),
+            (3000000, 3000000, 0, False), (1, 1, 10, True), (1, 1, 9, False)
+        ]:
+            rec = {}
+            self.assertEqual(t.queue_sample(rec, [0, 0, 0], 0, 0, 0), (False, 0, 0))
+            result = t.queue_sample(rec, [rx, 1 if drops else 0, max(0, drops-1)], tx, 30000, 300)
+            self.assertEqual(result, (busy, 100, drops/300))
+
+    def test_queue_upgrade(self):
+        rec = dict(at=0, counts=[1, 2, 3], bytes=10)
+        self.assertEqual(t.queue_sample(rec, [1, 2, 3], 10**10, 70, 60), (False, 1, 0))
+        self.assertEqual(rec["counts"], [1, 2, 3])
+        self.assertEqual(t.queue_sample(rec, [1, 2, 3], 10**10+1200000, 130, 120), (True, 1, 0))
+
+    def test_queue_reset(self):
+        for counters, tx, size, now in [
+            ([0, 12, 12], 100, 100, 60), ([2, 0, 20], 100, 100, 60),
+            ([2, 12, 12], 0, 100, 60), ([2, 12, 12], 100, 0, 60),
+            ([2, 12, 12], 100, 100, 901), ([2, 12, 12], 100, 100, 0)
+        ]:
+            rec = dict(at=0, counts=[1, 1, 1], bytes=10, tx_packets=1)
+            self.assertEqual(t.queue_sample(rec, counters, tx, size, now), (False, 0, 0))
+            self.assertEqual(t.queue_sample(rec, counters, tx+1200000, size+60, now+60), (True, 1, 0))
+
+    def test_sender_trial_and_rollback(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            dev = base / "gre1"
+            stats = dev / "statistics"
+            stats.mkdir(parents=True)
+            queue = dev / "queues/rx-0/rps_cpus"
+            queue.parent.mkdir(parents=True)
+            queue.write_text("0")
+            (dev / "ifalias").write_text("grectl:gre1")
+            (dev / "ifindex").write_text("7")
+            (dev / "tx_queue_len").write_text("1000")
+            for key in ["rx_packets", "rx_dropped", "tx_dropped", "rx_bytes"]:
+                (stats / key).write_text("0")
+
+            def sample(packets):
+                (stats / "tx_packets").write_text(str(packets))
+                (stats / "tx_bytes").write_text(str(packets * 1024))
+                return t.hardware("auto", [0, 3], 2, 4096)
+
+            original = t.read
+            def read(path):
+                return "boot" if path.name == "boot_id" else original(path)
+
+            with patch.object(t, "DEV", base), patch.object(t, "ROOT", base), \
+                 patch.object(t, "read", read), patch.object(t, "features", return_value={}), \
+                 patch.object(t.time, "monotonic", side_effect=[0, 60, 120, 180, 240]), \
+                 patch.object(t.subprocess, "run") as run:
+                self.assertFalse(sample(0))
+                self.assertTrue(sample(1200000))
+                self.assertEqual(int(queue.read_text(), 16), 9)
+                self.assertTrue(sample(2400000))
+                self.assertEqual(int(queue.read_text(), 16), 0)
+                self.assertIn("reverted rps", (base / "queues.state").read_text())
+                self.assertTrue(sample(2400000))
+                self.assertFalse(sample(2400000))
+                run.assert_not_called()
 
     def test_udp(self):
         with tempfile.TemporaryDirectory() as d:
