@@ -27,6 +27,7 @@ pub struct Report {
     pub udp_replies: Vec<u64>,
     pub windows: Vec<[Stats; 3]>,
     pub udp: Vec<Stats>,
+    pub core_ids: Vec<usize>,
     pub cores: Vec<f64>,
     pub kernel: BTreeMap<String, u64>,
     pub congested: Vec<bool>,
@@ -36,7 +37,7 @@ pub struct Report {
 pub struct Engine {
     data: VecDeque<(u64, Vec<Option<f64>>)>,
     udp: [VecDeque<(u64, Option<f64>)>; 9],
-    cores: Vec<(u64, u64)>,
+    cores: CpuTimes,
     kernel: BTreeMap<String, u64>,
     saved: u64,
     changed: u64,
@@ -78,22 +79,40 @@ pub fn weights(n: usize, i: usize, share: Option<(usize, u8)>) -> Vec<u8> {
     }
     v
 }
-fn cpu() -> Vec<(u64, u64)> {
-    fs::read_to_string("/proc/stat")
-        .unwrap_or_default()
-        .lines()
-        .skip(1)
-        .take_while(|l| l.starts_with("cpu"))
+type CpuTimes = BTreeMap<usize, (u64, u64)>;
+fn cpu_times(raw: &str) -> CpuTimes {
+    raw.lines()
+        .take_while(|line| line.starts_with("cpu"))
         .filter_map(|line| {
-            let v: Vec<u64> = line
-                .split_whitespace()
-                .skip(1)
-                .take(8)
-                .filter_map(|v| v.parse().ok())
-                .collect();
-            Some((v.iter().sum(), v.get(3)? + v.get(4)?))
+            let mut fields = line.split_whitespace();
+            let id = fields.next()?.strip_prefix("cpu")?.parse().ok()?;
+            let mut total = 0u64;
+            let mut idle = 0u64;
+            let mut count = 0;
+            for (i, field) in fields.take(8).enumerate() {
+                let ticks = field.parse::<u64>().ok()?;
+                total = total.checked_add(ticks)?;
+                if i == 3 || i == 4 {
+                    idle = idle.checked_add(ticks)?;
+                }
+                count += 1;
+            }
+            (count >= 5).then_some((id, (total, idle)))
         })
         .collect()
+}
+fn cpu_loads(prev: &CpuTimes, curr: &CpuTimes) -> (Vec<usize>, Vec<f64>) {
+    curr.iter()
+        .filter_map(|(&id, &(total, idle))| {
+            let &(old, rest) = prev.get(&id)?;
+            let ticks = total.checked_sub(old)?;
+            let busy = ticks.checked_sub(idle.checked_sub(rest)?)?;
+            if ticks == 0 {
+                return None;
+            }
+            Some((id, 100. * busy as f64 / ticks as f64))
+        })
+        .unzip()
 }
 fn kernel() -> BTreeMap<String, u64> {
     let raw = fs::read_to_string("/proc/net/snmp").unwrap_or_default();
@@ -269,15 +288,8 @@ impl Engine {
                         || w[0].ms.unwrap_or_default() > w[2].ms.unwrap_or_default() * 1.35 + 10.)
             })
             .collect();
-        let curr = cpu();
-        a.cores = curr
-            .iter()
-            .zip(&self.cores)
-            .map(|(&(n, idle), &(p, prev))| {
-                let diff = n.saturating_sub(p);
-                100. * diff.saturating_sub(idle.saturating_sub(prev)) as f64 / diff.max(1) as f64
-            })
-            .collect();
+        let curr = cpu_times(&fs::read_to_string("/proc/stat").unwrap_or_default());
+        (a.core_ids, a.cores) = cpu_loads(&self.cores, &curr);
         self.cores = curr;
         if a.cores.iter().any(|v| *v > 95.) {
             h.profile.alerts.push("cpu_core_busy".into());
@@ -411,6 +423,15 @@ fn suppressed_udp_does_not_add_loss_samples() {
     let st = stats([Some(8.), None, Some(12.)].into_iter());
     assert_eq!((st.samples, st.ms), (3, Some(10.)));
     assert!((st.loss - 100. / 3.).abs() < 1e-8);
+}
+#[test]
+fn cpu_hotplug_never_shifts_load_between_ids() {
+    let a = cpu_times("cpu  1 1 1 1 1\ncpu0 2 0 0 0 0\ncpu2 20 0 0 20 0\ncpu7 4 0 0 12 0\n");
+    let b = cpu_times("cpu  1 1 1 1 1\ncpu2 22 0 0 28 0\ncpu4 9 2 7 3 0\ncpu7 14 0 0 12 0\n");
+    assert_eq!(cpu_loads(&a, &b), (vec![2, 7], vec![20., 100.]));
+    assert_eq!(cpu_loads(&b, &b), (vec![], vec![]));
+    assert_eq!(cpu_loads(&b, &a), (vec![], vec![]));
+    assert!(cpu_times("cpu  1 2 3 4 5\ncpu1 4 err 2 2 2 2\ncpu3 4 2").is_empty());
 }
 #[test]
 fn ratios() {

@@ -476,9 +476,17 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
             "New flow targets (%) {:?}    TCP {}",
             h.adaptive.weights, h.adaptive.cc
         );
+        let core_load = h
+            .adaptive
+            .core_ids
+            .iter()
+            .zip(&h.adaptive.cores)
+            .map(|(id, load)| format!("{id}={load:.0}%"))
+            .collect::<Vec<_>>()
+            .join(" ");
         println!(
-            "Core load (%) {:.0?}    Kernel deltas {:?}",
-            h.adaptive.cores, h.adaptive.kernel
+            "Core load {core_load}    Kernel deltas {:?}",
+            h.adaptive.kernel
         );
         for (i, w) in h.adaptive.windows.iter().enumerate() {
             println!(

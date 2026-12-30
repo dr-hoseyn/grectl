@@ -44,16 +44,22 @@ def normalized(path, value):
     return " ".join(value.split())
 
 
-def budget(cpus, ram, membership, base=Path("/sys/fs/cgroup")):
-    # Parent limits can be stricter than the immediate service slice.
-    capacity = float(len(cpus))
+def resource_limits(cpus, ram, membership, base=Path("/sys/fs/cgroup")):
+    # Keep the physical, soft and hard limits separate for diagnostics.
+    quotas = []
+    memory = {"max": [], "high": []}
     for entry in membership.splitlines():
-        _, names, relative = entry.split(":", 2)
+        parts = entry.split(":", 2)
+        if len(parts) != 3:
+            continue
+        _, names, relative = parts
         controllers = names.split(",")
         if not names:
             root = base
         elif "cpu" in controllers or "memory" in controllers:
             root = base / names
+            if not root.is_dir():
+                root = base / ",".join(sorted(controllers))
             if not root.is_dir():
                 root = base / ("cpu" if "cpu" in controllers else "memory")
         else:
@@ -72,23 +78,39 @@ def budget(cpus, ram, membership, base=Path("/sys/fs/cgroup")):
                 else:
                     quota, period = "max", "1"
                 if quota != "max" and int(quota) > 0 and int(period) > 0:
-                    capacity = min(capacity, int(quota) / int(period))
-            except (OSError, ValueError):
+                    quotas.append(int(quota) / int(period))
+            except (OSError, ValueError, OverflowError):
                 pass
-            try:
-                value = read(path / ("memory.max" if not names else "memory.limit_in_bytes"))
-                if value != "max" and int(value) >= 0:
-                    ram = min(ram, int(value) // 1048576)
-            except (OSError, ValueError):
-                pass
-    return capacity, ram
+            files = {"max": "memory.max", "high": "memory.high"}
+            if names:
+                files = {"max": "memory.limit_in_bytes"} if "memory" in controllers else {}
+            for kind, filename in files.items():
+                try:
+                    value = read(path / filename)
+                    if value != "max" and int(value) >= 0:
+                        memory[kind].append(int(value) // 1048576)
+                except (OSError, ValueError):
+                    pass
+    return {
+        "allowed_cpus": list(cpus),
+        "quota_cores": min(quotas, default=None),
+        "cpu_budget": min([float(len(cpus)), *quotas]),
+        "host_ram_mib": ram,
+        "memory_max_mib": min(memory["max"], default=None),
+        "memory_high_mib": min(memory["high"], default=None),
+        "effective_ram_mib": min([ram, *memory["max"], *memory["high"]]),
+    }
+
+
+def budget(cpus, ram, membership, base=Path("/sys/fs/cgroup")):
+    report = resource_limits(cpus, ram, membership, base)
+    return report["cpu_budget"], report["effective_ram_mib"]
 
 
 def resources():
     cpus = sorted(os.sched_getaffinity(0))
     ram = int(Path("/proc/meminfo").read_text().split("MemTotal:")[1].split()[0]) // 1024
-    capacity, ram = budget(cpus, ram, Path("/proc/self/cgroup").read_text())
-    return cpus, capacity, ram
+    return resource_limits(cpus, ram, Path("/proc/self/cgroup").read_text())
 
 
 def limits(profile, capacity, ram_mb):
@@ -160,8 +182,50 @@ def features(name):
 
 
 def steer(cpus, loads):
-    usable = [i for i in cpus if i < len(loads) and loads[i] < 95]
-    return usable if len(usable) >= 2 else cpus
+    # A missing sample is not a busy CPU. Require two measured alternatives.
+    if sum(i in loads and loads[i] < 95 for i in cpus) < 2:
+        return cpus
+    return [i for i in cpus if i not in loads or loads[i] < 95]
+
+
+def recent_health():
+    try:
+        h = json.loads((ROOT / "gre1.health").read_text())
+        if h.get("state") != "stopped" and 0 <= time.time() - h["checked"] < 90:
+            return h
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return {}
+
+
+def cpu_loads(h):
+    try:
+        ids = h["adaptive"]["core_ids"]
+        loads = h["adaptive"]["cores"]
+        if not isinstance(ids, list) or not isinstance(loads, list) or len(ids) != len(loads):
+            return {}
+        if any(type(i) is not int or i < 0 for i in ids) or len(set(ids)) != len(ids):
+            return {}
+        if any(type(v) not in (int, float) or not 0 <= v <= 100 for v in loads):
+            return {}
+        return dict(zip(ids, loads))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def resource_report():
+    report = resources()
+    cpus = report["allowed_cpus"]
+    loads = cpu_loads(recent_health())
+    capacity, ram = report["cpu_budget"], report["effective_ram_mib"]
+    report.update(
+        cpu_load_percent={i: loads[i] for i in cpus if i in loads},
+        auto_steering_candidates=steer(cpus, loads),
+        auto_base_buffer_mib=limits("auto", capacity, ram) or None,
+        tcp_default=read(CC),
+        bbr_available=available(),
+    )
+    return report
 
 
 def udp_limits(state, ram, pressure, base=NET):
@@ -179,11 +243,11 @@ def udp_limits(state, ram, pressure, base=NET):
 
 
 def feedback():
+    h = recent_health()
+    if not h:
+        return {}, False
+    loads = cpu_loads(h)
     try:
-        h = json.loads((ROOT / "gre1.health").read_text())
-        if not 0 <= time.time() - h["checked"] < 90:
-            return [], False
-        loads = h.get("adaptive", {}).get("cores", [])
         lines = [
             l.split()
             for l in Path("/proc/net/snmp").read_text().splitlines()
@@ -204,8 +268,8 @@ def feedback():
         )
         save(file, dict(boot=boot, errors=errors, until=until))
         return loads, time.monotonic() < until
-    except (OSError, ValueError, TypeError, KeyError):
-        return [], False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return loads, False
 
 
 def queue_trial(rec, desired, values, rate, drops, now):
@@ -350,7 +414,11 @@ def hardware(profile, cpus, capacity, ram, restoring=False):
     return any(r.get("busy") for r in active.values())
 
 
-def update(state, key, target):
+def current_boot(state, boot):
+    return {key: entry for key, entry in state.items() if entry.get("boot") == boot}
+
+
+def update(state, key, target, boot):
     path = Path(key)
     current = read(path)
     old = state.get(key)
@@ -372,7 +440,9 @@ def update(state, key, target):
         "initial": old["initial"] if old else current,
         "set": target,
         "index": index(path),
+        "boot": boot,
     }
+    # Persist ownership before touching the kernel, even if a later update fails.
     save(STATE, state)
     try:
         path.write_text(target + "\n")
@@ -519,10 +589,11 @@ def conntrack_target(state, ram, base=Path("/proc/sys/net/netfilter")):
     return {key: str(target)} if target > current else {}
 
 
-def apply(profile, bbr, state, refresh=False):
-    cpus, capacity, ram = resources()
+def apply(profile, bbr, state, boot, refresh=False):
+    report = resources()
+    cpus, capacity, ram = report["allowed_cpus"], report["cpu_budget"], report["effective_ram_mib"]
     cap = limits(profile, capacity, ram)
-    loads, udp_pressure = feedback() if profile == "auto" else ([], False)
+    loads, udp_pressure = feedback() if profile == "auto" else ({}, False)
     busy = hardware(profile, steer(cpus, loads), capacity, ram)
     if busy and profile == "auto" and cap and ram >= 4096 and capacity >= 4:
         cap = max(cap, min(cap + 8, ram // 256, 40))
@@ -561,20 +632,24 @@ def apply(profile, bbr, state, refresh=False):
     restore(state, desired)
     for key, value in desired.items():
         try:
-            update(state, key, value)
+            update(state, key, value, boot)
         except OSError as exc:
             print("WARNING: skipped", key, exc, file=sys.stderr)
     print("Active TCP default:", read(CC))
 
 
 def main(args):
+    if args == ["resources"]:
+        print(json.dumps(resource_report()))
+        return
     os.umask(0o077)
     ROOT.mkdir(mode=0o700, exist_ok=True)
     with (ROOT / "performance.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(STATE.read_text()) if STATE.exists() else {}
         if args == ["status"]:
-            cpus, capacity, ram = resources()
+            report = resources()
+            cpus, capacity, ram = report["allowed_cpus"], report["cpu_budget"], report["effective_ram_mib"]
             print("CPUs:", len(cpus), "CPU budget:", capacity, "RAM MiB:", ram)
             print("TCP default:", read(CC))
             print("Profile:", PROFILE.read_text().strip() if PROFILE.exists() else "disabled")
@@ -582,8 +657,7 @@ def main(args):
                 print(path, read(path))
             return
         boot = read(Path("/proc/sys/kernel/random/boot_id"))
-        if any(e.get("boot") != boot for e in state.values()):
-            state = {}
+        state = current_boot(state, boot)
         if args == ["restore"]:
             restore(state)
             hardware("balanced", [], 0, 0, True)
@@ -616,10 +690,8 @@ def main(args):
             or args[0] not in ("auto", "balanced", "throughput")
             or args[1] not in ("on", "off")
         ):
-            raise SystemExit("Usage: grectl-tune auto|balanced|throughput on|off OR status|restore")
-        apply(args[0], args[1] == "on", state, refresh)
-        for entry in state.values():
-            entry["boot"] = boot
+            raise SystemExit("Usage: grectl-tune auto|balanced|throughput on|off OR status|resources|restore")
+        apply(args[0], args[1] == "on", state, boot, refresh)
         save(STATE, state)
         save(PROFILE, args)
 

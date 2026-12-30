@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -73,8 +74,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(
                 t.udp_limits({}, 8192, True, base), {str(base / "udp_rmem_min"): "16384"}
             )
-            self.assertEqual(t.steer([0, 1, 2], [96, 50, 5]), [1, 2])
-            self.assertEqual(t.steer([0, 1], [96, 5]), [0, 1])
+            self.assertEqual(t.steer([0, 1, 2], {0: 96, 1: 50, 2: 5}), [1, 2])
+            self.assertEqual(t.steer([0, 1], {0: 96, 1: 5}), [0, 1])
 
     def test_auto(self):
         self.assertEqual(t.limits("auto", 8, 8192), 32)
@@ -97,6 +98,56 @@ class Tests(unittest.TestCase):
             self.assertEqual(t.limits("auto", 0.5, 1024), 0)
             self.assertEqual(t.limits("auto", 2, 8192), 8)
 
+    def test_sparse_cores(self):
+        def samples(ids, loads):
+            return t.cpu_loads({"adaptive": {"core_ids": ids, "cores": loads}})
+        loads = samples([0, 2, 7], [25, 100, 8])
+        self.assertEqual(t.steer([0, 2, 7, 9], loads), [0, 7, 9])
+        self.assertEqual(t.steer([2, 7, 9], loads), [2, 7, 9])
+        self.assertEqual(samples([0, 2], [11]), {})
+        self.assertEqual(samples([2, 2], [11, 12]), {})
+        self.assertEqual(samples([2], [float("nan")]), {})
+        self.assertEqual(t.cpu_loads({"adaptive": {"cores": [100, 0]}}), {})
+
+    def test_memory_high(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            group = base / "slice" / "unit"
+            group.mkdir(parents=True)
+            (group.parent / "memory.high").write_text(str(1024 << 20))
+            (group / "memory.high").write_text("max")
+            (group / "memory.max").write_text(str(4096 << 20))
+            (group / "cpu.max").write_text("850000 100000")
+            report = t.resource_limits([0, 2, 7], 16384, "0::/slice/unit", base)
+            self.assertEqual(report["quota_cores"], 8.5)
+            self.assertEqual(report["cpu_budget"], 3)
+            self.assertEqual(report["memory_max_mib"], 4096)
+            self.assertEqual(report["effective_ram_mib"], 1024)
+            self.assertEqual(t.limits("auto", 3, report["effective_ram_mib"]), 0)
+            (group / "memory.max").write_text(str(512 << 20))
+            self.assertEqual(t.budget([2, 7], 16384, "0::/slice/unit", base), (2, 512))
+
+    def test_snapshot_without_writes(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(t, "ROOT", Path(d)):
+            src = Path(d) / "gre1.health"
+            sample = {"checked": 90, "adaptive": {"core_ids": [2, 7, 10], "cores": [95, 4, 12]}}
+            src.write_text(json.dumps(sample))
+            limits = t.resource_limits([2, 7, 10], 8192, "")
+            with (patch.object(t, "resources", return_value=limits),
+                  patch.object(t.time, "time", return_value=100),
+                  patch.object(t, "available", return_value=True),
+                  patch.object(t, "read", return_value="bbr"),
+                  patch.object(t, "save", side_effect=AssertionError),
+                  patch.object(t.subprocess, "run", side_effect=AssertionError)):
+                report = t.resource_report()
+                self.assertEqual(report["auto_steering_candidates"], [7, 10])
+                self.assertEqual(report["auto_base_buffer_mib"], 8)
+                for checked in [10, 101]:
+                    sample["checked"] = checked
+                    src.write_text(json.dumps(sample))
+                    self.assertEqual(t.recent_health(), {})
+            self.assertEqual(list(Path(d).iterdir()), [src])
+
     def test_legacy(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
@@ -107,19 +158,33 @@ class Tests(unittest.TestCase):
             (base / "cpu" / "cpu.cfs_period_us").write_text("100000")
             self.assertEqual(t.budget(range(16), 32768, "2:cpu:/\n1:memory:/", base), (2, 1024))
 
+    def test_interrupted_tuning_retains_completed_writes(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(t, "STATE", Path(d) / "state"):
+            cc = Path(d) / "cc"
+            cc.write_text("cubic")
+            t.update({}, str(cc), "bbr", "boot-a")
+            saved = json.loads(t.STATE.read_text())
+            saved["unrelated"] = {"boot": "boot-b"}
+            saved["legacy"] = {}
+            recovered = t.current_boot(saved, "boot-a")
+            self.assertEqual(list(recovered), [str(cc)])
+            self.assertEqual(t.current_boot(saved, "boot-c"), {})
+            t.restore(recovered)
+            self.assertEqual(t.read(cc), "cubic")
+
     def test_restore_and_operator_changes(self):
         with tempfile.TemporaryDirectory() as d:
             t.STATE = Path(d) / "state"
             cc = Path(d) / "cc"
             cc.write_text("cubic")
             state = {}
-            t.update(state, str(cc), "bbr")
-            t.update(state, str(cc), "bbr")
+            t.update(state, str(cc), "bbr", "boot-a")
+            t.update(state, str(cc), "bbr", "boot-a")
             t.restore(state)
             self.assertEqual(t.read(cc), "cubic")
-            t.update(state, str(cc), "bbr")
+            t.update(state, str(cc), "bbr", "boot-a")
             cc.write_text("reno")
-            t.update(state, str(cc), "bbr")
+            t.update(state, str(cc), "bbr", "boot-a")
             t.restore(state)
             self.assertEqual(t.read(cc), "reno")
 

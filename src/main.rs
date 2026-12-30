@@ -30,7 +30,7 @@ use std::{
 const USAGE: &str = "grectl [-c FILE] [--json] COMMAND
   config validate | config backup | config reload | plan | apply | run
   tunnel create|up|down|delete|list|inspect
-  status | health | diagnose | metrics | dashboard [--once] | profile | menu | doctor | update | history
+  status | health | diagnose | metrics | dashboard [--once] | profile | resources | menu | doctor | update | history
   down/delete require --confirm and a stopped daemon
   default config /etc/grectl/gre1.toml";
 fn print_value(v: Value, machine: bool) {
@@ -404,6 +404,12 @@ fn execute() -> Result<()> {
     let op = words.join(" ");
     if op.is_empty() {
         println!("{USAGE}");
+        return Ok(());
+    }
+    if op == "resources" {
+        let report = command::run("/usr/bin/grectl-tune", &["resources"], None)
+            .context("packaged resource helper required")?;
+        print_value(serde_json::from_str(&report)?, machine);
         return Ok(());
     }
     if op == "menu" || op == "doctor" || op == "update" {

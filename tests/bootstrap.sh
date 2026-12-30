@@ -15,7 +15,7 @@ ip -n installtest addr add 192.0.2.1/24 dev wan
 ip -n installtest addr add 2001:db8:20::1/64 dev wan nodad
 mkdir "$drop"
 printf '[Service]\nNetworkNamespacePath=/run/netns/installtest\n' > "$drop/network.conf"
-deb=grectl_0.7.7_amd64.deb
+deb=grectl_0.7.8_amd64.deb
 (cd target && sha256sum --strict -c "$deb.sha256")
 cp "target/$deb" "$tmp/bad.deb"
 printf 'x' >> "$tmp/bad.deb"
@@ -28,6 +28,22 @@ for side in foreign iran; do
  test ! -f /etc/grectl/gre1.toml
  if systemctl is-active --quiet "$unit"; then exit 1; fi
  systemctl daemon-reload
+ if [[ $side == foreign ]]; then
+   # The packaged read-only report must work before configuration exists.
+   systemd-run --wait --pipe --quiet --collect -p CPUQuota=150% -p MemoryHigh=1024M -p MemoryMax=2048M /usr/bin/grectl --json resources > "$tmp/resources"
+   python3 - "$tmp/resources" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+assert 0 < r["quota_cores"] <= 1.5, r
+assert r["cpu_budget"] == min(len(r["allowed_cpus"]),r["quota_cores"])
+assert r["memory_high_mib"]==1024 and r["memory_max_mib"]==2048, r
+assert r["effective_ram_mib"]==1024 and r["auto_base_buffer_mib"] is None, r
+print("RESOURCE_LIMITS_PASS",r)
+PY
+   cpu=$(python3 -c 'import os;print(max(os.sched_getaffinity(0)))')
+   taskset -c "$cpu" grectl resources | python3 -c 'import json,sys; r=json.load(sys.stdin);assert r["allowed_cpus"]==[int(sys.argv[1])] and r["cpu_budget"]<=1; print("AFFINITY_PASS",r["allowed_cpus"])' "$cpu"
+   test ! -f /etc/grectl/gre1.toml
+ fi
  systemd-analyze verify grectl@gre1.service grectl-refresh.timer grectl-performance.service
  args=("$side" --peer 192.0.2.2 --backup 2001:db8:20::2)
  if [[ $side == iran ]]; then args+=(--ports tcp:443:8443,both:8080); fi

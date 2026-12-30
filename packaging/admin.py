@@ -152,6 +152,7 @@ def report_algorithms(config):
 
 
 def doctor():
+    call("grectl", "resources", check=False)
     call("grectl", "config", "validate")
     report_algorithms(tomllib.loads(cfg.read_text()))
     call("grectl", "diagnose", check=False)
