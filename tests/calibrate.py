@@ -34,6 +34,49 @@ class TestCalibration(unittest.TestCase):
         self.assertFalse(cal.ready(dict(self.h, profile={"conntrack_pct":90}), 100))
         self.assertFalse(cal.ready(dict(self.h, service={"paused":True}), 100))
 
+    def test_service_stamp(self):
+        stamp = cal.service_stamp([self.path])
+        self.assertEqual(len(stamp), 16)
+        self.assertEqual(stamp, cal.service_stamp([self.path]))
+        self.identify.return_value = {"boot":"b","links":[{"ifindex":8,"mtu":1476}]}
+        self.assertNotEqual(stamp, cal.service_stamp([self.path]))
+
+    def test_marker_framing(self):
+        for data in (b"", b"I", b"ID01x", b"FAIL", b"ID01"+bytes(16)):
+            source, target = cal.socket.socketpair()
+            with source, target:
+                source.sendall(data)
+                source.shutdown(cal.socket.SHUT_WR)
+                if not data:
+                    self.assertIsNone(cal.read_stamp(target, legacy=True))
+                    with self.assertRaises(OSError):
+                        cal.read_stamp(target)
+                elif len(data)==20:
+                    self.assertEqual(cal.read_stamp(target), "00"*16)
+                else:
+                    with self.assertRaises(OSError):
+                        cal.read_stamp(target, legacy=True)
+
+    @patch.object(cal.socket, "create_connection")
+    def test_peer_refresh(self, connect):
+        snapshot = {"peer_stamp":"ab"*16}
+        for mode in ("same","different","newer","offline"):
+            self.out.write_text(json.dumps(snapshot))
+            if mode=="newer":
+                self.out.write_text(json.dumps(dict(snapshot,time=500)))
+            if mode=="offline":
+                connect.side_effect=TimeoutError
+                with self.assertRaises(TimeoutError):
+                    cal.check_peer(self.path,self.out,snapshot)
+            else:
+                server,client=cal.socket.socketpair()
+                with server:
+                    connect.return_value=client
+                    server.sendall(b"ID01"+bytes.fromhex(("ab" if mode=="same" else "cd")*16))
+                    self.assertEqual(cal.check_peer(self.path,self.out,snapshot),mode=="different")
+                    self.assertEqual(server.recv(5),b"GREID")
+            self.assertEqual(self.out.exists(), mode!="different")
+
     def test_cache(self):
         self.out.write_text(json.dumps({"time":1, "paths":[dict(self.path,gre=[1,2])], "identity":self.identity}))
         self.assertTrue(cal.fresh_survey(self.out,[self.path],self.h,1801))
@@ -67,7 +110,7 @@ class TestCalibration(unittest.TestCase):
     def test_changed_during_measurement(self, measure):
         self.out.write_text("previous")
         self.identify.side_effect = [self.identity, dict(self.identity,boot="b")]
-        measure.return_value = [dict(self.path, gre=[20,10])]
+        measure.return_value = [dict(self.path, gre=[20,10])], "ab"*16
         with self.assertRaisesRegex(ValueError, "discarded"):
             cal.main(self.cfg, self.root, True)
         self.assertEqual(self.out.read_text(), "previous")
@@ -77,13 +120,39 @@ class TestCalibration(unittest.TestCase):
     @patch.object(cal.time, "sleep")
     @patch.object(cal.time, "time", return_value=101)
     def test_timer(self, now, sleep, validate, measure):
-        measure.return_value = [dict(self.path, gre=[20,10])]
+        measure.return_value = [dict(self.path, gre=[20,10])], "ab"*16
         cal.main(self.cfg, self.root)
         self.assertTrue(self.out.exists())
         cal.main(self.cfg, self.root)
         measure.assert_called_once()
         validate.assert_called_once()
         sleep.assert_called_once_with(3)
+
+    @patch.object(cal, "measure")
+    @patch.object(cal, "check_peer")
+    @patch.object(cal.subprocess, "run")
+    @patch.object(cal.time, "sleep")
+    @patch.object(cal.time, "time", return_value=1001)
+    def test_peer_timer(self, now, sleep, validate, check, measure):
+        self.health.write_text(json.dumps(dict(self.h, checked=1000)))
+        sample = dict(time=702, identity=self.identity, peer_stamp="01"*16,
+                      paths=[dict(self.path,gre=[10,20])])
+        self.out.write_text(json.dumps(sample))
+        cal.main(self.cfg, self.root)
+        check.assert_not_called()
+        sample["time"]=701
+        self.out.write_text(json.dumps(sample))
+        cal.main(self.cfg, self.root)
+        check.assert_called_once_with(self.path,self.out,sample)
+        self.assertFalse(self.out.with_suffix(".attempt").exists())
+        self.out.with_suffix(".peer-check").touch()
+        with patch.object(cal.time, "time", return_value=self.out.with_suffix(".peer-check").stat().st_mtime+60):
+            self.health.write_text(json.dumps(dict(self.h,checked=int(cal.time.time()))))
+            sample["time"]=int(cal.time.time())-600
+            self.out.write_text(json.dumps(sample))
+            cal.main(self.cfg,self.root)
+        check.assert_called_once()
+        measure.assert_not_called()
 
     @patch.object(cal, "measure")
     def test_disabled_and_invalid(self, measure):

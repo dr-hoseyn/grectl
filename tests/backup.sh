@@ -125,6 +125,37 @@ PY
  kill -TERM "$pid"
  wait "$pid"
  echo CAPACITY_INVALIDATION_PASS
+ # Run a new survey and then replace only the remote IPv6 link.
+ ip netns exec "$b" python3 packaging/calibrate.py "$tmp/b.toml" "$tmp/right" &
+ listener=$!
+ sleep 1
+ ip netns exec "$a" python3 packaging/calibrate.py "$tmp/a.toml" "$tmp/left"
+ wait "$listener"
+ check_remote(){
+   ip netns exec "$b" python3 packaging/calibrate.py "$tmp/b.toml" "$tmp/right" &
+   listener=$!
+   sleep 1
+   ip netns exec "$a" python3 - "$tmp/left/gre1.capacity" "$1" <<'PY'
+import json,sys,runpy
+from pathlib import Path
+out=Path(sys.argv[1])
+cached=json.loads(out.read_text())
+assert len(cached["peer_stamp"]) == 32
+changed=runpy.run_path("packaging/calibrate.py")["check_peer"](cached["paths"][0],out,cached)
+assert changed == (sys.argv[2]=="changed")
+assert out.exists() != changed
+PY
+   wait "$listener"
+ }
+ check_remote same
+ remote_index=$(ip -n "$b" -o link show gre1_b | cut -d: -f1)
+ ip -n "$b" link del gre1_b
+ peer apply
+ test "$(ip -n "$b" -o link show gre1_b | cut -d: -f1)" != "$remote_index"
+ test "$(ip -n "$a" -o link show gre1_b | cut -d: -f1)" = "$new_index"
+ ip netns exec "$a" ping -c1 -W2 -I gre1_b 10.77.1.2
+ check_remote changed
+ echo PEER_CHANGE_PASS
  echo CALIBRATION_PASS
  A tunnel delete --confirm
  peer tunnel delete --confirm

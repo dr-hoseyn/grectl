@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Short, paired TCP samples. Control stays on the GRE address."""
+import hashlib
 import ipaddress
 import json
 import os
@@ -101,11 +102,33 @@ def trials(i):
         yield False, "cubic", "cubic"
 
 
+def service_stamp(paths):
+    # A change marker, not a credential. Never send raw boot IDs.
+    state = identity(paths[0]["name"], len(paths))
+    state["endpoints"] = [[str(ipaddress.ip_address(p[k])) for k in
+                           ("local", "remote", "inner", "peer")] for p in paths]
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).digest()[:16]
+
+
+def read_stamp(ctl, legacy=False):
+    first = ctl.recv(1)
+    if not first and legacy:
+        return None
+    if first != b"I" or exact(ctl, 3) != b"D01":
+        raise OSError("Invalid calibration marker")
+    return exact(ctl, 16).hex()
+
+
 def respond(paths):
     with listener(paths[0]["inner"], PORT) as sock:
         with accept(sock, paths[0]["peer"], 16) as ctl:
-            if exact(ctl, 5) != b"GRE07":
+            request = exact(ctl, 5)
+            if request == b"GREID":
+                ctl.sendall(b"ID01" + service_stamp(paths))
                 return
+            if request != b"GRE07":
+                return
+            before = service_stamp(paths)
             token = os.urandom(16)
             ctl.sendall(token)
             ctl.settimeout(10)
@@ -138,6 +161,14 @@ def respond(paths):
                         except OSError:
                             pass
                         ctl.sendall(struct.pack("!d", rate))
+            # Older clients finish after the final rate. Older responders send EOF.
+            if service_stamp(paths) != before:
+                ctl.sendall(b"FAIL")
+                return
+            try:
+                ctl.sendall(b"ID01" + before)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
 
 def measure(paths):
@@ -168,7 +199,19 @@ def measure(paths):
                 if 0 < up < 1e5 and down > 0:
                     row[key] = [down, up]
             rates.append(row)
-    return rates
+        stamp = read_stamp(ctl, legacy=True)
+    return rates, stamp
+
+
+def check_peer(path, out, snapshot):
+    with socket.create_connection((path["peer"], PORT), 2, (path["inner"], 0)) as ctl:
+        ctl.sendall(b"GREID")
+        stamp = read_stamp(ctl)
+    if stamp != snapshot["peer_stamp"] and json.loads(out.read_text()) == snapshot:
+        out.unlink()
+        print("Service GRE changed, discarded cached capacity")
+        return True
+    return False
 
 
 def ready(health, now):
@@ -240,6 +283,7 @@ def main(config, root, manual=False):
             if not isinstance(p[field], str) or addr.is_unspecified or addr.is_multicast or addr.is_loopback:
                 raise ValueError("Invalid path address")
     out = root / (name + ".capacity")
+    checking = None
     if not manual:
         if name != "gre1":
             return
@@ -247,10 +291,13 @@ def main(config, root, manual=False):
         if not ready(health, time.time()):
             return
         if c.get("forward"):
-            if fresh_survey(out, paths, health, time.time()):
-                return
-            last = out.with_suffix(".attempt")
-            if last.exists() and 0 <= time.time() - last.stat().st_mtime < 300:
+            now = time.time()
+            if fresh_survey(out, paths, health, now):
+                checking = json.loads(out.read_text())
+                if not checking.get("peer_stamp") or now - checking["time"] < 300:
+                    return
+            last = out.with_suffix(".peer-check" if checking else ".attempt")
+            if last.exists() and 0 <= now - last.stat().st_mtime < 300:
                 return
             last.touch()
             time.sleep(3)
@@ -265,13 +312,16 @@ def main(config, root, manual=False):
             if manual:
                 raise
         return
+    if checking:
+        check_peer(c, out, checking)
+        return
     before = identity(name, len(paths))
-    rows = measure(paths)
+    rows, stamp = measure(paths)
     if before != identity(name, len(paths)) or config.read_text() != raw:
         raise ValueError("Tunnel changed during calibration, discarded samples")
     if len(rows) == len(paths) and any(valid_gre(r) for r in rows):
         tmp = out.with_suffix(".capacity.tmp")
-        tmp.write_text(json.dumps(dict(time=int(time.time()), paths=rows, identity=before)))
+        tmp.write_text(json.dumps(dict(time=int(time.time()), paths=rows, identity=before, peer_stamp=stamp)))
         tmp.replace(out)
     if manual:
         print(json.dumps(rows))

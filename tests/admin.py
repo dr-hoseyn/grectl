@@ -81,14 +81,14 @@ class Tests(unittest.TestCase):
         old.write_bytes(b"old")
         new.write_bytes(b"new")
         with (
-            patch.object(adm, "get", side_effect=["0.7.12", "grectl", "grectl", "0.7.12", "0.7.13"]),
+            patch.object(adm, "get", side_effect=["0.7.13", "grectl", "grectl", "0.7.13", "0.7.14"]),
             patch.object(
                 adm, "verify_service", side_effect=[RuntimeError("new failed"), None]
             ) as healthcheck,
         ):
             with self.assertRaises(RuntimeError):
                 adm.transaction(new, old)
-            self.assertEqual([x.args[0] for x in healthcheck.call_args_list], ["0.7.13", "0.7.12"])
+            self.assertEqual([x.args[0] for x in healthcheck.call_args_list], ["0.7.14", "0.7.13"])
         self.assertIn("--allow-downgrades", adm.call.call_args.args)
         self.assertEqual((adm.root / "upgrade" / "gre1.toml").read_bytes(), self.old)
         self.assertEqual((adm.root / "upgrade" / "previous.deb").read_bytes(), b"old")

@@ -7,9 +7,9 @@ unit=grectl@gre1.service
 drop=/run/systemd/system/$unit.d
 test ! -e "$drop"
 old="$tmp/old.deb"
-new="$PWD/target/grectl_0.7.13_amd64.deb"
-curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.12/grectl_0.7.12_amd64.deb -o "$old"
-echo '93ed8618f64ca5a8a1e7590e857fa298a42ed26b7ff057ab3994efc913ff500b  '"$old" | sha256sum -c -
+new="$PWD/target/grectl_0.7.14_amd64.deb"
+curl -fsSL --retry 3 https://github.com/dr-hoseyn/grectl/releases/download/v0.7.13/grectl_0.7.13_amd64.deb -o "$old"
+echo '385049feab5af057ade1ab9ccf885d1044ba905c06eac0dfcf358e05418d0da0  '"$old" | sha256sum -c -
 trap 'systemctl stop "$unit" || true; ip netns del upgradetest || true; ip netns del upgradepeer || true; rm -rf -- "$tmp"' EXIT
 ip netns add upgradetest
 ip netns add upgradepeer
@@ -40,7 +40,7 @@ import runpy,sys
 admin=runpy.run_path(sys.argv[1])
 real=admin["verify_service"]
 def fail_new(version,prior):
-    if version=="0.7.13":
+    if version=="0.7.14":
         assert admin["get"]("grectl","--version").strip()==version
         raise RuntimeError("deliberate health failure")
     real(version,prior)
@@ -52,11 +52,11 @@ except RuntimeError as err:
 else:
     raise Exception("expected rollback")
 PY
-test "$(grectl --version)" = 0.7.12
+test "$(grectl --version)" = 0.7.13
 grectl health
 echo DOWNGRADE_PASS
 python3 -I "$helper" update-local "$new" "$old"
-test "$(grectl --version)" = 0.7.13
+test "$(grectl --version)" = 0.7.14
 grectl health
 cmp /etc/grectl/gre1.toml /var/lib/grectl/upgrade/gre1.toml
 echo UPGRADE_PASS
@@ -89,6 +89,7 @@ def run():
     main(config,root)
 run()
 cache = root/"gre1.capacity"
+assert len(json.loads(cache.read_text())["peer_stamp"]) == 32
 sample = json.loads(cache.read_text())["paths"][0]
 assert min(sample["direct"]+sample["gre"]) > 0
 (root/"gre1.attempt").unlink()
@@ -99,6 +100,28 @@ assert stamp == cache.stat().st_mtime_ns
 PY
 wait "$listener"
 echo AUTO_CALIBRATION_PASS
+
+# Pair each role with the preceding package on the same isolated GRE link.
+dpkg-deb -x "$old" "$tmp/old-package"
+legacy="$tmp/old-package/usr/bin/grectl-calibrate"
+current=/usr/bin/grectl-calibrate
+for side in client server; do
+ client="$current"
+ server="$current"
+ if [[ $side == client ]]; then client="$legacy"; else server="$legacy"; fi
+ ip netns exec upgradetest timeout 40 "$server" /etc/grectl/gre1.toml /var/lib/grectl &
+ listener=$!
+ sleep 1
+ ip netns exec upgradepeer timeout 40 "$client" "$tmp/ingress/gre1.toml" "$tmp/ingress"
+ wait "$listener"
+ python3 - "$tmp/ingress/gre1.capacity" <<'PY'
+import json,sys
+report=json.load(open(sys.argv[1]))
+assert not report.get("peer_stamp")
+assert min(report["paths"][0]["gre"]) > 0
+PY
+ echo MIXED_CALIBRATION_PASS "$side"
+done
 # Confirm that the installed diagnostic reads a live socket, even when
 # its listener selected a different algorithm from the host default.
 ip netns exec upgradetest timeout 30 python3 - "$tmp" <<'PY' &
