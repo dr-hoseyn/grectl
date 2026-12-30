@@ -1,3 +1,4 @@
+use crate::events::LinkStats;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -5,6 +6,8 @@ use std::time::Duration;
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rates {
+    pub ifindex: Option<u32>,
+    pub drop_delta: Option<[u64; 2]>,
     pub latest_mbps: Option<[f64; 2]>,
     pub peak_mbps: Option<[f64; 2]>,
     pub repeated_mbps: Option<[f64; 2]>,
@@ -16,32 +19,30 @@ pub struct Rates {
 pub struct Meter {
     interval_ms: u64,
     base: Option<(Duration, [u64; 2])>,
-    last: Option<(Duration, [u64; 2])>,
+    last: Option<(Duration, LinkStats)>,
     samples: VecDeque<(Duration, [f64; 2])>,
 }
 
 impl Meter {
-    pub fn observe(&mut self, t: Duration, counts: Option<[u64; 2]>) -> Rates {
-        let Some(counts) = counts else {
+    pub fn sample(&mut self, t: Duration, current: Option<LinkStats>) -> Rates {
+        let Some(link) = current else {
             *self = Self::default();
             return Rates::default();
         };
-        let reset = self.last.is_some_and(|(prev, old)| {
-            t < prev
-                || t.saturating_sub(prev) > Duration::from_secs(75)
-                || counts[0] < old[0]
-                || counts[1] < old[1]
+        let prior = self.last.filter(|(at, old)| {
+            t > *at && t - *at <= Duration::from_secs(75) && link.follows(*old)
         });
-        if reset {
-            *self = Self::default()
+        if prior.is_none() {
+            *self = Self::default();
         }
-        self.last = Some((t, counts));
+        let counts = link.bytes;
+        self.last = Some((t, link));
         let (at, old) = *self.base.get_or_insert((t, counts));
         let elapsed = t - at;
         if elapsed >= Duration::from_secs(10) {
             let rate = [0, 1].map(|i| (counts[i] - old[i]) as f64 * 8e-6 / elapsed.as_secs_f64());
             self.samples.push_back((t, rate));
-            self.base = self.last;
+            self.base = Some((t, counts));
             self.interval_ms = elapsed.as_millis() as u64;
         }
         while self
@@ -60,6 +61,8 @@ impl Meter {
             }
         }
         Rates {
+            ifindex: Some(link.ifindex),
+            drop_delta: prior.map(|(_, old)| [0, 1].map(|i| link.drops[i] - old.drops[i])),
             latest_mbps: self.samples.back().map(|x| x.1),
             peak_mbps: (!self.samples.is_empty()).then_some(highest),
             repeated_mbps: (self.samples.len() >= 2).then_some(second),
@@ -71,8 +74,62 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Meter {
+        fn observe(&mut self, t: Duration, bytes: Option<[u64; 2]>) -> Rates {
+            self.sample(
+                t,
+                bytes.map(|bytes| LinkStats {
+                    ifindex: 1,
+                    bytes,
+                    drops: [0; 2],
+                }),
+            )
+        }
+    }
     fn sec(t: u64) -> Duration {
         Duration::from_secs(t)
+    }
+    #[test]
+    fn replacement_with_larger_counters_resets_all_history() {
+        let mut meter = Meter::default();
+        let stats = |ifindex, count| {
+            Some(LinkStats {
+                ifindex,
+                bytes: [count; 2],
+                drops: [count, 0],
+            })
+        };
+        meter.sample(sec(0), stats(1, 1));
+        assert_eq!(meter.sample(sec(10), stats(1, 2)).windows, 1);
+        let fresh = meter.sample(sec(20), stats(2, 100));
+        assert_eq!(
+            (fresh.ifindex, fresh.windows, fresh.drop_delta),
+            (Some(2), 0, None)
+        );
+        let next = meter.sample(sec(30), stats(2, 107));
+        assert_eq!(next.drop_delta, Some([7, 0]));
+        assert_eq!(next.windows, 1);
+        meter.sample(sec(35), None);
+        assert!(meter.sample(sec(40), stats(2, 108)).drop_delta.is_none());
+        assert!(meter.sample(sec(120), stats(2, 109)).drop_delta.is_none());
+    }
+    #[test]
+    fn independent_paths_and_drop_resets() {
+        let mut meters = [Meter::default(), Meter::default()];
+        let stats = |drops| {
+            Some(LinkStats {
+                ifindex: 5,
+                bytes: [100; 2],
+                drops,
+            })
+        };
+        meters[0].sample(sec(0), stats([500, 0]));
+        meters[1].sample(sec(0), stats([0, 5]));
+        assert_eq!(meters[0].sample(sec(10), stats([1, 0])).drop_delta, None);
+        assert_eq!(
+            meters[1].sample(sec(10), stats([0, 7])).drop_delta,
+            Some([0, 2])
+        );
     }
     #[test]
     fn rollover() {

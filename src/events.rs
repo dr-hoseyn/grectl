@@ -37,10 +37,24 @@ impl Events {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct LinkStats {
+    pub ifindex: u32,
+    pub bytes: [u64; 2],
+    pub drops: [u64; 2],
+}
+
+impl LinkStats {
+    pub fn follows(self, old: Self) -> bool {
+        self.ifindex == old.ifindex
+            && (0..2).all(|i| self.bytes[i] >= old.bytes[i] && self.drops[i] >= old.drops[i])
+    }
+}
+
 // RTM_GETLINK by IFLA_IFNAME. Parse only the kernel reply and IFLA_STATS64.
 // A failed or unsupported request falls back to sysfs.
 #[cfg(target_os = "linux")]
-pub fn counters(name: &str) -> Option<[u64; 4]> {
+pub fn counters(name: &str) -> Option<LinkStats> {
     use netlink_sys::{protocols::NETLINK_ROUTE, Socket, SocketAddr};
     let mut sock = Socket::new(NETLINK_ROUTE).ok()?;
     sock.bind_auto().ok()?;
@@ -64,6 +78,10 @@ pub fn counters(name: &str) -> Option<[u64; 4]> {
     {
         return None;
     }
+    let ifindex = u32::from_ne_bytes(data[20..24].try_into().ok()?);
+    if ifindex == 0 {
+        return None;
+    }
     let mut rest = data.get(32..)?;
     while rest.len() >= 4 {
         let len = u16::from_ne_bytes(rest[..2].try_into().ok()?) as usize;
@@ -76,19 +94,25 @@ pub fn counters(name: &str) -> Option<[u64; 4]> {
                 let offset = 4 + 8 * k;
                 *dest = u64::from_ne_bytes(rest[offset..offset + 8].try_into().ok()?);
             }
-            return Some(out);
+            return Some(LinkStats {
+                ifindex,
+                bytes: [out[0], out[1]],
+                drops: [out[2], out[3]],
+            });
         }
         rest = rest.get((len + 3) & !3..)?;
     }
     None
 }
 #[cfg(not(target_os = "linux"))]
-pub fn counters(_: &str) -> Option<[u64; 4]> {
+pub fn counters(_: &str) -> Option<LinkStats> {
     None
 }
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn kernel_stats() {
-    assert!(counters("lo").is_some());
+    let actual = counters("lo").unwrap();
+    let expected = std::fs::read_to_string("/sys/class/net/lo/ifindex").unwrap();
+    assert_eq!(actual.ifindex, expected.trim().parse::<u32>().unwrap());
     assert!(counters("no.such.link").is_none());
 }

@@ -1,6 +1,7 @@
 use crate::{
     command::run,
     config::Config,
+    events::LinkStats,
     health::{now, Health},
 };
 use anyhow::{Context, Result};
@@ -129,7 +130,6 @@ pub struct Sampler {
     // Exclusive end offset and last target port for each sorted TCP range.
     targets: Vec<(usize, u16)>,
     cursor: usize,
-    drops: u64,
     repeat: bool,
     meters: [crate::observed::Meter; 9],
     epoch: Option<Instant>,
@@ -222,7 +222,6 @@ impl Sampler {
             (diff > 0)
                 .then(|| 100. * diff.saturating_sub(idle.saturating_sub(b)) as f64 / diff as f64)
         });
-        let previous = self.last.is_some();
         self.last = current;
         p.rss_kib = fs::read_to_string("/proc/self/status").ok().and_then(|s| {
             s.lines()
@@ -242,21 +241,17 @@ impl Sampler {
         }
         let timestamp = self.epoch.get_or_insert_with(Instant::now).elapsed();
         h.adaptive.observed.clear();
-        let drops = paths
+        for (i, d) in paths.iter().enumerate() {
+            let rates = self.meters[i].sample(timestamp, counters(d));
+            h.adaptive.observed.push(rates);
+        }
+        if h.adaptive
+            .observed
             .iter()
-            .enumerate()
-            .map(|(i, d)| {
-                let stats = counters(d);
-                let rates = self.meters[i].observe(timestamp, stats.map(|v| [v[0], v[1]]));
-                let v = stats.unwrap_or_default();
-                h.adaptive.observed.push(rates);
-                v[2].saturating_add(v[3])
-            })
-            .sum::<u64>();
-        if drops > self.drops && previous {
+            .any(|r| r.drop_delta.is_some_and(|v| v != [0, 0]))
+        {
             p.alerts.push("tunnel_drops".into())
         }
-        self.drops = drops;
         h.mtu = paths.iter().map(mtu).collect();
         if c.forward.is_empty()
             || h.checked.saturating_sub(h.service.checked) < if self.repeat { 3 } else { 15 }
@@ -412,15 +407,17 @@ fn udp_replies(c: &Config) -> Option<Vec<u64>> {
     }
     Some(total)
 }
-fn counters(c: &Config) -> Option<[u64; 4]> {
+fn counters(c: &Config) -> Option<LinkStats> {
     crate::events::counters(&c.name).or_else(|| {
+        let index = || u32::try_from(number(&format!("/sys/class/net/{}/ifindex", c.name))?).ok();
+        let ifindex = index()?;
         let read = |k: &str| number(&format!("/sys/class/net/{}/statistics/{k}", c.name));
-        Some([
-            read("rx_bytes")?,
-            read("tx_bytes")?,
-            read("rx_dropped")?,
-            read("tx_dropped")?,
-        ])
+        let sample = LinkStats {
+            ifindex,
+            bytes: [read("rx_bytes")?, read("tx_bytes")?],
+            drops: [read("rx_dropped")?, read("tx_dropped")?],
+        };
+        (ifindex == index()?).then_some(sample)
     })
 }
 fn count_rows(mut reader: impl io::BufRead, tcp: bool) -> io::Result<usize> {
@@ -535,7 +532,7 @@ fn pair(v: Option<[f64; 2]>) -> String {
 }
 pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
     let paths = c.paths();
-    let mut prev: Vec<Option<(Instant, [u64; 4])>> = vec![None; paths.len()];
+    let mut prev: Vec<Option<(Instant, LinkStats)>> = vec![None; paths.len()];
     let mut first = true;
     let mut sampler = SocketSampler::default();
     loop {
@@ -631,11 +628,6 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 }
             }
         }
-        for (i, s) in h.adaptive.observed.iter().enumerate() {
-            if let (Some(last), Some(peak)) = (s.latest_mbps, s.peak_mbps) {
-                println!("Path {i} observed RX/TX Mb/s ({:.1}s) {:.2?}   peaks over up to 15m {:.2?} ({} windows)",s.interval_ms as f64/1000.,last,peak,s.windows);
-            }
-        }
         if !c.forward.is_empty() {
             println!(
                 "Ingress GRE traffic    RX includes user downloads    TX includes user uploads"
@@ -649,16 +641,29 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 continue;
             };
             let sampled = Instant::now();
+            let matching = h
+                .adaptive
+                .observed
+                .get(i)
+                .filter(|r| r.ifindex == Some(v.ifindex));
+            if let Some(s) = matching {
+                if let (Some(last), Some(peak)) = (s.latest_mbps, s.peak_mbps) {
+                    println!("Path {i} observed RX/TX Mb/s ({:.1}s) {:.2?}   peaks over up to 15m {:.2?} ({} windows)",s.interval_ms as f64/1000.,last,peak,s.windows);
+                }
+            }
             let rate = |j: usize| {
                 prev[i]
                     .and_then(|(prior, old)| {
                         let elapsed = sampled.duration_since(prior).as_secs_f64();
-                        let delta = v[j].checked_sub(old[j])?;
+                        if !v.follows(old) || elapsed > 75. {
+                            return None;
+                        }
+                        let delta = v.bytes[j] - old.bytes[j];
                         (elapsed > 0.).then_some(delta as f64 * 8e-6 / elapsed)
                     })
                     .or_else(|| {
                         if first {
-                            h.adaptive.observed.get(i)?.latest_mbps.map(|x| x[j])
+                            matching?.latest_mbps.map(|x| x[j])
                         } else {
                             None
                         }
@@ -676,7 +681,7 @@ pub fn dashboard(c: &Config, report: &Path, once: bool) -> Result<()> {
                 q.jitter_ms,
                 q.loss_pct,
                 h.mtu.get(i).copied().flatten().unwrap_or_default(),
-                v[2].saturating_add(v[3])
+                v.drops[0].saturating_add(v.drops[1])
             );
             prev[i] = Some((sampled, v))
         }

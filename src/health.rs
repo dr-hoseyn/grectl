@@ -158,6 +158,16 @@ impl Health {
             }
             let label = path_label(i);
             if let Some(r) = self.adaptive.observed.get(i) {
+                if let Some(index) = r.ifindex {
+                    s.push_str(&format!(
+                        "grectl_path_ifindex{{path=\"{label}\"}} {index}\n"
+                    ));
+                }
+                if let Some(drops) = r.drop_delta {
+                    for (direction, value) in ["rx", "tx"].into_iter().zip(drops) {
+                        s.push_str(&format!("grectl_path_drops_last_interval{{path=\"{label}\",direction=\"{direction}\"}} {value}\n"));
+                    }
+                }
                 for (name, values) in [("observed", r.latest_mbps), ("peak", r.peak_mbps)] {
                     if let Some(values) = values {
                         for (direction, value) in ["rx", "tx"].into_iter().zip(values) {
@@ -236,11 +246,16 @@ mod tests {
         });
         assert!(!h.metrics().contains("observed_bits_per_second"));
         h.adaptive.observed.push(crate::observed::Rates {
+            ifindex: Some(44),
+            drop_delta: Some([1, 2]),
             latest_mbps: Some([10., 2.]),
             peak_mbps: Some([20., 3.]),
             ..Default::default()
         });
         let metrics = h.metrics();
+        assert!(metrics.contains("grectl_path_ifindex{path=\"primary\"} 44\n"));
+        assert!(metrics
+            .contains("grectl_path_drops_last_interval{path=\"primary\",direction=\"tx\"} 2\n"));
         assert!(metrics.contains(
             "grectl_path_observed_bits_per_second{path=\"primary\",direction=\"rx\"} 10000000\n"
         ));

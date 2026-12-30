@@ -114,11 +114,36 @@ for i in {1..30}; do
 done
 A profile | grep '"port": 8444'
 ip netns exec "$u" python3 tests/echo.py 8444
+# Capture a complete rate window and retain it across a real link recreation.
+old_index=$(ip -n "$a" -o link show gre1 | cut -d: -f1)
+mkdir "$tmp/old-report"
+for i in {1..25}; do
+  cp "$tmp/left/gre1.health" "$tmp/old-report/gre1.health"
+  if grep -q '"latest_mbps": *\[' "$tmp/old-report/gre1.health"; then break; fi
+  sleep 1
+done
+old_dashboard(){
+  ip netns exec "$a" env GRECTL_STATE="$tmp/old-report" "$bin" -c "$tmp/a.toml" dashboard --once
+}
+old_dashboard > "$tmp/old-screen"
+grep 'observed RX/TX' "$tmp/old-screen"
+A metrics | grep -Fx "grectl_path_ifindex{path=\"primary\"} $old_index"
+A metrics | grep '^grectl_path_drops_last_interval.*direction="rx"'
 ip -n "$a" link del gre1
 sleep 6
 A health
-A metrics
 before=$(ip -n "$a" -o link show gre1 | cut -d: -f1)
+test "$old_index" != "$before"
+old_dashboard > "$tmp/new-screen"
+if grep 'observed RX/TX' "$tmp/new-screen"; then exit 1; fi
+grep -E 'gre1 +- +-' "$tmp/new-screen"
+for i in {1..15}; do
+  A metrics > "$tmp/metrics"
+  if grep -Fx "grectl_path_ifindex{path=\"primary\"} $before" "$tmp/metrics"; then break; fi
+  sleep .5
+done
+grep -Fx "grectl_path_ifindex{path=\"primary\"} $before" "$tmp/metrics"
+echo PATH_REPLACEMENT_PASS
 ip -n "$b" link set gre1 down
 sleep 15
 if A health; then exit 1; fi
